@@ -303,7 +303,7 @@
   data.bank = function (seed = 11) {
     const r = U.rng(seed);
     const start = U.parseDate('2026-03-01'), N = 120, NA = 1500;
-    const countries = ['US', 'GB', 'CA', 'MX', 'DE', 'FR', 'ES', 'JP'];
+    const countries = ['US', 'GB', 'CA', 'MX', 'DE'];
     const accts = [];
     for (let i = 0; i < NA; i++) {
       const home = r() < 0.85 ? 'US' : r.pick(['GB', 'CA', 'MX', 'DE']);
@@ -316,9 +316,9 @@
     // [name, weight, median amount, log-sd, channels [[name, p]]]
     const cats = [
       ['Grocery', 0.22, 45, 0.6, [['POS', 1]]], ['Fuel', 0.12, 40, 0.4, [['POS', 1]]],
-      ['Restaurants', 0.18, 32, 0.6, [['POS', 0.85], ['Online', 0.15]]], ['Travel', 0.05, 320, 0.9, [['Online', 0.7], ['POS', 0.3]]],
+      ['Restaurants', 0.18, 32, 0.6, [['POS', 0.85], ['Online', 0.15]]], ['Travel', 0.05, 180, 0.7, [['Online', 0.7], ['POS', 0.3]]],
       ['Electronics', 0.05, 120, 0.8, [['POS', 0.6], ['Online', 0.4]]], ['Online Retail', 0.16, 55, 0.8, [['Online', 1]]],
-      ['Utilities', 0.08, 110, 0.5, [['Online', 0.6], ['Wire', 0.4]]], ['Cash', 0.14, 80, 0.6, [['ATM', 1]]],
+      ['Utilities', 0.08, 110, 0.5, [['Online', 0.3], ['Wire', 0.7]]], ['Cash', 0.14, 80, 0.6, [['ATM', 1]]],
     ];
     const pickW = (items, w) => { let u = r(), i = 0; for (; i < items.length - 1; i++) { u -= w(items[i]); if (u < 0) break; } return items[i]; };
     const hourOf = () => ((Math.round((r() < 0.5 ? 12 : 18) + 3 * r.randn()) % 24) + 24) % 24;
@@ -349,7 +349,7 @@
       }
       if (d === 95 || d === 96) for (let k = 0; k < 80; k++) { // F3 merchant compromise
         const a = accts[r.int(NA)];
-        day.push(tx(d, a, 'Electronics', 'Online', a.home, 800 + 1700 * r(), hourOf(), 'F3'));
+        day.push(tx(d, a, 'Electronics', 'Online', 'MX', 800 + 1700 * r(), r.int(24), 'F3')); // compromised foreign online merchant; scripted replay at any hour
       }
       day.sort((x, y) => x.hour - y.hour);
       rows.push(...day);
@@ -360,7 +360,7 @@
       truth: [
         { id: 'F1', type: 'fraud', label: 'Card testing · Online Retail', start: day(70), end: day(72), keys: { merchant_category: 'Online Retail', channel: 'Online', country: 'ZZ' } },
         { id: 'F2', type: 'fraud', label: 'Account takeover · Wire', start: day(40), end: day(110), keys: { channel: 'Wire' } },
-        { id: 'F3', type: 'fraud', label: 'Merchant compromise · Electronics Online', start: day(95), end: day(96), keys: { merchant_category: 'Electronics', channel: 'Online' } },
+        { id: 'F3', type: 'fraud', label: 'Merchant compromise · Electronics Online (MX)', start: day(95), end: day(96), keys: { merchant_category: 'Electronics', channel: 'Online', country: 'MX' } },
       ],
     };
   };
@@ -706,7 +706,7 @@
     const dates = U.range(n).map((i) => U.fmtDate(lo + i * DAY));
     const z = () => new Array(n).fill(0);
     const ms = cfg.metrics;
-    const mk = () => Object.fromEntries(ms.map((m) => [m, z()]));
+    const mk = () => Object.fromEntries(ms.concat('__rows').map((m) => [m, z()]));
     const overall = mk(), dims = {}, pairs = {}, drivers = {}, dcount = {};
     for (const d of cfg.dims) dims[d] = {};
     const isMean = {};
@@ -720,8 +720,8 @@
     for (let k = 0; k < rows.length; k++) {
       const r = rows[k], i = Math.round((U.parseDate(r[t]) - lo) / DAY);
       rowDay[k] = i;
-      for (const m of ms) {
-        const v = m === '__count' ? 1 : (typeof r[m] === 'number' ? r[m] : 0);
+      for (const m of ms.concat('__rows')) {
+        const v = m === '__count' || m === '__rows' ? 1 : (typeof r[m] === 'number' ? r[m] : 0);
         add(overall, m, i, v);
         for (const d of cfg.dims) {
           const key = String(r[d]);
@@ -742,12 +742,24 @@
     }
     return { dates, n, overall, dims, pairs, drivers, driverAgg: Object.fromEntries(cfg.drivers.map((d) => [d, isMean[d] ? 'mean' : 'sum'])), rowDay };
   }
+  // nest[c][d][v] = parent value of c=v in d, for every dim c nested in dim d.
+  function nestMaps(rows, dims) {
+    const out = {};
+    for (const c of dims) for (const d of dims) {
+      if (c === d) continue;
+      const m = {}; let ok = true;
+      for (const r of rows) { const a = String(r[c]), b = String(r[d]); if (!(a in m)) m[a] = b; else if (m[a] !== b) { ok = false; break; } }
+      if (ok && Object.keys(m).length > new Set(Object.values(m)).size) (out[c] = out[c] || {})[d] = m;
+    }
+    return out;
+  }
   function profilerRun(ctx, bus) {
     const schema = inferSchema(ctx.rows);
     const cfg = ctx.config;
     for (const c of schema.columns) { if (ctx.piiCols.includes(c.name)) c.pii = true; c.role = roleOf(c.name, cfg, c); }
     const daily = aggregateDaily(ctx.rows, cfg);
     ctx.rowDay = daily.rowDay;
+    ctx.nest = nestMaps(ctx.rows, cfg.dims);
     const nPairs = Object.keys(daily.pairs).length;
     ctx.audit.add('Profiler', 'profile', schema.columns.length + ' columns; ' + daily.n + ' days; ' + cfg.dims.length + ' dims; ' + nPairs + ' pair series');
     bus.post({ from: 'profiler', topic: 'data.profiled', text: 'Profiler: ' + schema.columns.filter((c) => !c.hidden).length + ' columns typed; time=' + cfg.time + ', target=' + cfg.target + ', ' + cfg.dims.length + ' dims, ' + cfg.drivers.length + ' drivers; ' + daily.n + ' daily points from ' + daily.dates[0] + ' to ' + daily.dates[daily.n - 1] + ' (' + (U.sum(Object.values(daily.dims).map((o) => Object.keys(o).length)) + nPairs + 1) + ' series per metric).', data: { days: daily.n } });
@@ -1041,11 +1053,542 @@
   };
   stats.wape = (y, f) => { let e = 0, s = 0; for (let i = 0; i < y.length; i++) { e += Math.abs(y[i] - f[i]); s += Math.abs(y[i]); } return s > 0 ? e / s : 0; };
 
+  /* ======================================================================
+     Shared helpers for analytical agents
+     ====================================================================== */
+  const DOWS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const keyStr = (keys) => Object.keys(keys).length ? Object.entries(keys).map(([d, v]) => d + '=' + v).join(' · ') : 'overall';
+  const conflict = (a, b) => Object.keys(a).some((d) => d in b && b[d] !== a[d]);
+  // Daily series for a metric at a scope (overall, one dim value, or a pair).
+  function seriesAt(daily, m, keys) {
+    const ks = Object.keys(keys || {});
+    if (!ks.length) return daily.overall[m];
+    if (ks.length === 1) { const o = daily.dims[ks[0]] && daily.dims[ks[0]][keys[ks[0]]]; return o ? o[m] : null; }
+    for (const p of Object.values(daily.pairs)) {
+      const pk = Object.keys(p.keys);
+      if (pk.length === ks.length && pk.every((d) => keys[d] === p.keys[d])) return p[m];
+    }
+    return null;
+  }
+  const isLogable = (xs) => xs.length > 0 && xs.every((x) => x > 0);
+  const SPEND = /spend|marketing|advert|media|budget/i;
+
+  /* ======================================================================
+     Oracle — forecasting ensemble (SPEC §4.1)
+     ====================================================================== */
+  const MODELS = [['snaive', 'Seasonal naive'], ['dowma', 'DOW average'], ['hw', 'Holt-Winters'], ['reg', 'Regression']];
+  // Regression design for t ∈ [0, nTot): intercept, t/n, DOW dummies, Fourier (n ≥ 400), standardized drivers, step dummies.
+  function regDesign(daily, cfg, steps, nTot, futureDrivers) {
+    const n = daily.n, names = ['intercept', 'trend'];
+    DOWS.slice(1).forEach((d) => names.push('dow=' + d));
+    const fourier = n >= 400;
+    if (fourier) for (let k = 1; k <= 4; k++) names.push('sin' + k, 'cos' + k);
+    const drv = [];
+    for (const d of cfg.drivers) {
+      const raw = daily.drivers[d]; if (!raw) continue;
+      const fut = futureDrivers && futureDrivers[d] !== undefined ? futureDrivers[d] : U.mean(raw.slice(-28));
+      const full = U.range(nTot).map((t) => (t < n ? raw[t] : fut));
+      const lg = isLogable(full);
+      const tr = full.map((v) => (lg ? Math.log(v) : v));
+      const mu = U.mean(tr.slice(0, n)), sd = U.std(tr.slice(0, n)) || 1;
+      drv.push({ name: d, log: lg, z: tr.map((v) => (v - mu) / sd) });
+      names.push((lg ? 'log ' : '') + d);
+    }
+    for (const s of steps) names.push('step ' + s.date);
+    const t0 = U.parseDate(daily.dates[0]);
+    const X = U.range(nTot).map((t) => {
+      const ms = t0 + t * DAY, dw = U.dow(ms), doy = U.doy(ms);
+      const x = [1, t / n];
+      for (let j = 1; j < 7; j++) x.push(dw === j ? 1 : 0);
+      if (fourier) for (let k = 1; k <= 4; k++) { const a = 2 * Math.PI * k * doy / 365.25; x.push(Math.sin(a), Math.cos(a)); }
+      for (const d of drv) x.push(d.z[t]);
+      for (const s of steps) x.push(t >= s.tau ? 1 : 0);
+      return x;
+    });
+    return { X, names };
+  }
+  // Drop columns that are constant on the training rows (except the intercept).
+  function activeCols(X, end) {
+    const k = X[0].length, keep = [0];
+    for (let j = 1; j < k; j++) { const v = X[0][j]; for (let i = 1; i < end; i++) if (X[i][j] !== v) { keep.push(j); break; } }
+    return keep;
+  }
+  function fitReg(y, D, end, weights) {
+    const cols = activeCols(D.X, end);
+    const useLog = y.slice(0, end).every((v) => v > 0);
+    const Xt = D.X.slice(0, end).map((r) => cols.map((j) => r[j]));
+    const yt = y.slice(0, end).map((v) => (useLog ? Math.log(v) : v));
+    const f = stats.ols(Xt, yt, { names: cols.map((j) => D.names[j]), weights });
+    return {
+      fit: f, cols, useLog,
+      predict: (t) => { if (!f) return y[end - 1]; const v = f.predict(cols.map((j) => D.X[t][j])); return useLog ? Math.exp(v) : v; },
+    };
+  }
+  function modelForecasts(y, D, end, h) {
+    const out = {};
+    out.snaive = U.range(h).map((k) => y[end - 7 + (k % 7)]);
+    out.dowma = U.range(h).map((k) => U.mean([1, 2, 3, 4].map((w) => y[end - 7 * w + (k % 7)])));
+    out.hw = stats.hwForecast(stats.hwGrid(y.slice(0, end)), h);
+    const reg = fitReg(y, D, end);
+    out.reg = U.range(h).map((k) => reg.predict(end + k));
+    return { f: out, reg };
+  }
+  const ensembleOf = (f, w, h) => U.range(h).map((k) => MODELS.reduce((s, [id], i) => s + w[i] * f[id][k], 0));
+  const weightsFrom = (wapes) => {
+    const mn = Math.max(1e-9, Math.min(...wapes));
+    const v = wapes.map((x) => Math.exp(-4 * x / mn)); const s = U.sum(v);
+    return v.map((x) => x / s);
+  };
+  function oracleRun(ctx, bus, steps) {
+    const daily = ctx.daily, cfg = ctx.config, y = daily.overall[cfg.target], n = daily.n;
+    const h = Math.min(28, Math.floor(n / 5));
+    const futDrivers = ctx.futureDrivers || null;
+    const D = regDesign(daily, cfg, steps || [], n + h, futDrivers);
+    // Fold A: weights and conformal residuals
+    const eA = n - 2 * h, A = modelForecasts(y, D, eA, h), yA = y.slice(eA, eA + h);
+    const wapeA = MODELS.map(([id]) => stats.wape(yA, A.f[id]));
+    const wA = weightsFrom(wapeA);
+    const ensA = ensembleOf(A.f, wA, h);
+    const ratios = U.sorted(yA.map((v, k) => Math.abs(v - ensA[k]) / Math.max(1e-9, Math.abs(ensA[k]))));
+    const qi = Math.min(ratios.length - 1, Math.ceil((ratios.length + 1) * 0.9) - 1); // split-conformal rank
+    const q = ratios[qi];
+    // Fold B: honest report
+    const eB = n - h, B = modelForecasts(y, D, eB, h), yB = y.slice(eB);
+    const wapeB = MODELS.map(([id]) => stats.wape(yB, B.f[id]));
+    const ensB = ensembleOf(B.f, wA, h);
+    const ensWapeB = stats.wape(yB, ensB), naiveWapeB = wapeB[0];
+    const covered = yB.filter((v, k) => v >= ensB[k] * (1 - q) && v <= ensB[k] * (1 + q)).length;
+    // Final: refit on all data with fold-B weights
+    const F = modelForecasts(y, D, n, h);
+    let wF = weightsFrom(wapeB);
+    const beats = ensWapeB < naiveWapeB;
+    let fallback = null;
+    if (!beats) {
+      const bi = wapeB.indexOf(Math.min(...wapeB));
+      wF = MODELS.map((_, i) => (i === bi ? 1 : 0)); fallback = MODELS[bi][1];
+    }
+    const yhat = ensembleOf(F.f, wF, h);
+    const fdates = U.range(h).map((k) => U.addDays(daily.dates[n - 1], k + 1));
+    const lo = yhat.map((v) => v * (1 - q)), hi = yhat.map((v) => v * (1 + q));
+    const regB = B.reg.fit;
+    return {
+      h, q, steps: steps || [],
+      models: MODELS.map(([id, name], i) => ({ id, name, wapeA: wapeA[i], wapeB: wapeB[i], weightA: wA[i], weight: wF[i] })),
+      ensemble: { wapeA: stats.wape(yA, ensA), wapeB: ensWapeB, naiveWapeB, beatsNaive: beats, fallback, improvement: naiveWapeB > 0 ? 1 - ensWapeB / naiveWapeB : 0 },
+      coverage: { target: 0.9, measured: covered / h, covered, n: h },
+      backtest: { dates: daily.dates.slice(eB), actual: yB, models: B.f, ensemble: ensB, lo: ensB.map((v) => v * (1 - q)), hi: ensB.map((v) => v * (1 + q)) },
+      future: { dates: fdates, yhat, lo, hi, total: U.sum(yhat), totalLo: U.sum(lo), totalHi: U.sum(hi), models: F.f },
+      regression: regB ? { names: regB.names, beta: regB.beta, p: regB.p, r2: regB.r2, useLog: B.reg.useLog } : null,
+      plannedDrivers: cfg.drivers.slice(),
+    };
+  }
+
+  /* ======================================================================
+     Tectonic — structural breaks in segment shares (SPEC §4.5)
+     ====================================================================== */
+  function smooth7(x) {
+    const n = x.length, out = new Array(n);
+    for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let j = Math.max(0, i - 3); j <= Math.min(n - 1, i + 3); j++) { s += x[j]; c++; } out[i] = s / c; }
+    return out;
+  }
+  function tectonicRun(ctx) {
+    const daily = ctx.daily, cfg = ctx.config, m = cfg.target, tot = daily.overall[m], n = daily.n;
+    const annual = U.mean(tot.slice(-28)) * 365;
+    const out = [];
+    if (n < 60) return { candidates: [], annualTotal: annual };
+    for (const d of cfg.dims) for (const [v, o] of Object.entries(daily.dims[d])) {
+      const rawShare = o[m].map((x, i) => (tot[i] ? x / tot[i] : 0));
+      const share = smooth7(rawShare);
+      if (U.mean(share) < 0.005) continue;
+      const b = stats.meanShift(share, 30, 14);
+      if (!b) continue;
+      // Welch t on the unsmoothed daily shares at the chosen split: smoothing makes days dependent and inflates t.
+      const n1 = b.tau, n2 = n - b.tau, r1 = rawShare.slice(0, n1), r2 = rawShare.slice(n1);
+      b.tSmoothed = b.t;
+      b.t = (U.mean(r2) - U.mean(r1)) / (Math.sqrt(U.variance(r1) / n1 + U.variance(r2) / n2) || 1);
+      const post = n - b.tau, rel = b.before ? b.delta / b.before : 0;
+      const last = U.mean(share.slice(-28)) - b.before;
+      const persistent = Math.sign(last) === Math.sign(b.delta) && Math.abs(last) > 0.5 * Math.abs(b.delta);
+      const flagged = Math.abs(b.t) > 8 && Math.abs(rel) > 0.05 && post >= 14 && persistent;
+      out.push({ dim: d, value: v, keys: { [d]: v }, tau: b.tau, date: daily.dates[b.tau], t: b.t, tSmoothed: b.tSmoothed, before: b.before, after: b.after, delta: b.delta, rel, post, persistent, lastDev: last, flagged, atRisk: Math.abs(b.delta) * annual, share, reason: null });
+    }
+    out.sort((a, b) => Math.abs(b.t) - Math.abs(a.t));
+    // Mirror filter: when a segment loses share, every unrelated segment gains ≈ Δ/(1 − share) in relative terms.
+    // A smaller opposite-sign break within ±30 days that is no larger than 1.5× that redistribution is a mirror, not news.
+    for (const b of out) {
+      if (!b.flagged) continue;
+      const src = out.find((a) => a !== b && a.flagged && !a.mirrorOf && Math.abs(a.t) > Math.abs(b.t) && Math.sign(a.delta) !== Math.sign(b.delta) && Math.abs(a.tau - b.tau) <= 30 && !related(ctx, a.keys, b.keys));
+      if (!src) continue;
+      const expected = Math.abs(src.delta) / Math.max(1e-9, 1 - src.before);
+      if (Math.abs(b.rel) <= 1.5 * expected) { b.flagged = false; b.mirrorOf = src.dim + '=' + src.value; b.reason = 'mirror of ' + b.mirrorOf + ' (expected redistribution ' + U.fmtPct(expected) + ', observed ' + U.fmtPct(b.rel) + ')'; }
+    }
+    return { candidates: out, annualTotal: annual };
+  }
+  /* ======================================================================
+     Hawk — time-series incidents (SPEC §4.2)
+     ====================================================================== */
+  const med4 = (a, b, c, d) => { const s = [a, b, c, d].sort((x, y) => x - y); return (s[1] + s[2]) / 2; };
+  // Expected value, relative deviation and robust z for every series (independent of the threshold).
+  function hawkPrepare(ctx) {
+    const daily = ctx.daily, cfg = ctx.config, n = daily.n, list = [];
+    const pairs = Object.values(daily.pairs);
+    for (const m of cfg.metrics) {
+      list.push({ metric: m, keys: {}, y: daily.overall[m], rows: daily.overall.__rows });
+      for (const d of cfg.dims) for (const [v, o] of Object.entries(daily.dims[d])) list.push({ metric: m, keys: { [d]: v }, y: o[m], rows: o.__rows });
+      if (pairs.length <= 60) for (const p of pairs) list.push({ metric: m, keys: p.keys, y: p[m], rows: p.__rows });
+    }
+    const cache = {};
+    for (const s of list) {
+      const y = s.y, e = new Array(n).fill(NaN), rel = new Array(n).fill(NaN), z = new Array(n).fill(0);
+      const zeros = y.filter((v) => v === 0).length;
+      s.skip = zeros > 0.2 * n || n < 42 || (U.median(s.rows) < 5 && U.std(s.rows) > 0); // sparse transactional series
+      for (let t = 28; t < n; t++) {
+        e[t] = med4(y[t - 7], y[t - 14], y[t - 21], y[t - 28]);
+        if (e[t] > 0) rel[t] = (y[t] - e[t]) / e[t];
+      }
+      const rs = rel.filter((v) => isFinite(v));
+      const md = U.median(rs), sc = 1.4826 * U.mad(rs);
+      if (!(sc > 0)) s.skip = true;
+      else for (let t = 0; t < n; t++) if (isFinite(rel[t])) z[t] = (rel[t] - md) / sc;
+      Object.assign(s, { e, rel, z, total: U.sum(y) });
+      cache[s.metric + '|' + keyStr(s.keys)] = s;
+    }
+    return { list, cache };
+  }
+  function hawkFlags(prep, thr) {
+    const flags = [];
+    for (const s of prep.list) {
+      if (s.skip) continue;
+      const { y, e, z } = s; const n = y.length;
+      let cur = null;
+      const close = () => { if (cur) { flags.push(cur); cur = null; } };
+      for (let t = 28; t < n; t++) {
+        if (Math.abs(z[t]) >= thr && isFinite(e[t])) {
+          const dir = Math.sign(z[t]);
+          if (cur && cur.dir === dir && t - cur.end <= 2) { cur.end = t; }
+          else { close(); cur = { metric: s.metric, keys: s.keys, start: t, end: t, dir }; }
+          if (Math.abs(z[t]) > Math.abs(cur.peakZ || 0)) cur.peakZ = z[t];
+        }
+      }
+      close();
+    }
+    for (const f of flags) {
+      const s = prep.cache[f.metric + '|' + keyStr(f.keys)];
+      let a = 0, ex = 0;
+      for (let t = f.start; t <= f.end; t++) if (isFinite(s.e[t])) { a += s.y[t]; ex += s.e[t]; }
+      f.actual = a; f.expected = ex; f.impact = a - ex; f.rel = ex ? (a - ex) / Math.abs(ex) : 0; f.total = s.total;
+    }
+    return flags;
+  }
+  // Two scopes are related when they share a key or one sits inside the other in a dim hierarchy.
+  function related(ctx, a, b) {
+    for (const d in a) if (b[d] === a[d]) return true;
+    const nest = ctx.nest || {};
+    const inside = (x, y) => Object.keys(x).some((c) => Object.keys(y).some((d) => nest[c] && nest[c][d] && nest[c][d][x[c]] === y[d]));
+    return inside(a, b) || inside(b, a);
+  }
+  // Same metric, same excess value (within 15%): the same rows seen through different dims.
+  const sameMoney = (a, b) => a.metric === b.metric && Math.sign(a.impact) === Math.sign(b.impact) && Math.abs(a.impact - b.impact) <= 0.15 * Math.max(Math.abs(a.impact), Math.abs(b.impact));
+  function cardOf(ctx, d) { const o = ctx.daily.dims[d]; return o ? Object.keys(o).length : 0; }
+  function hawkIncidents(ctx, prep, flags) {
+    const cfg = ctx.config, daily = ctx.daily;
+    const keyed = flags.filter((f) => Object.keys(f.keys).length), free = flags.filter((f) => !Object.keys(f.keys).length);
+    const par = U.range(keyed.length); const find = (i) => (par[i] === i ? i : (par[i] = find(par[i])));
+    const ov = (a, b) => a.start <= b.end && b.start <= a.end;
+    for (let i = 0; i < keyed.length; i++) for (let j = i + 1; j < keyed.length; j++)
+      if (ov(keyed[i], keyed[j]) && !conflict(keyed[i].keys, keyed[j].keys) && (related(ctx, keyed[i].keys, keyed[j].keys) || sameMoney(keyed[i], keyed[j]))) par[find(i)] = find(j);
+    const groups = {};
+    keyed.forEach((f, i) => { (groups[find(i)] = groups[find(i)] || []).push(f); });
+    const comps = Object.values(groups);
+    for (const f of free) { // keyless (overall) flags attach to the largest overlapping component
+      let best = null, bi = 0;
+      comps.forEach((c) => { if (c.some((g) => ov(g, f))) { const imp = Math.max(...c.map((g) => Math.abs(g.impact / (g.total || 1)))); if (imp > bi) { bi = imp; best = c; } } });
+      if (best) best.push(f); else comps.push([f]);
+    }
+    const incidents = comps.map((fl) => {
+      const metrics = [...new Set(fl.map((f) => f.metric))];
+      const main = metrics.includes(cfg.target) ? cfg.target : fl.slice().sort((a, b) => Math.abs(b.rel) - Math.abs(a.rel))[0].metric;
+      const mf = fl.filter((f) => f.metric === main);
+      const mx = Math.max(...mf.map((f) => Math.abs(f.impact)));
+      const cand = mf.filter((f) => Math.abs(f.impact) >= 0.5 * mx);
+      const spec = (f) => Object.keys(f.keys).length;
+      const card = (f) => U.sum(Object.keys(f.keys).map((d) => cardOf(ctx, d)));
+      cand.sort((a, b) => spec(b) - spec(a) || card(b) - card(a) || Math.abs(b.impact) - Math.abs(a.impact));
+      const prim = cand[0];
+      const start = Math.min(...fl.map((f) => f.start)), end = Math.max(...fl.map((f) => f.end));
+      const at = {};
+      for (const m of cfg.metrics) {
+        const s = prep.cache[m + '|' + keyStr(prim.keys)];
+        if (!s) continue;
+        let a = 0, ex = 0;
+        for (let t = start; t <= end; t++) if (isFinite(s.e[t])) { a += s.y[t]; ex += s.e[t]; }
+        at[m] = { actual: a, expected: ex, impact: a - ex, rel: ex ? (a - ex) / Math.abs(ex) : 0, total: s.total, metricTotal: U.sum(daily.overall[m]) };
+      }
+      const peak = fl.reduce((b, f) => (Math.abs(f.peakZ) > Math.abs(b) ? f.peakZ : b), 0);
+      return {
+        keys: prim.keys, label: keyStr(prim.keys), metric: main, start, end, startDate: daily.dates[start], endDate: daily.dates[end],
+        z: peak, dir: Math.sign(at[main] ? at[main].impact : prim.impact) || prim.dir, impact: at[main] ? at[main].impact : prim.impact,
+        rel: at[main] ? at[main].rel : prim.rel, at, flags: fl.map((f) => ({ metric: f.metric, label: keyStr(f.keys), start: f.start, end: f.end, z: f.peakZ, impact: f.impact, rel: f.rel })),
+      };
+    });
+    incidents.sort((a, b) => a.start - b.start || Math.abs(b.impact) - Math.abs(a.impact));
+    incidents.forEach((x, i) => { x.id = 'I' + (i + 1); x.n = i + 1; });
+    return incidents;
+  }
+
+  /* ======================================================================
+     Hawk — row-level isolation forest (SPEC §4.2)
+     ====================================================================== */
+  function iforestFeatures(rows, cfg, piiCols) {
+    const cols = Object.keys(rows[0] || {}).filter((c) => c[0] !== '_' && c !== cfg.time && !piiCols.includes(c));
+    const num = cols.filter((c) => rows.every((r) => r[c] === null || typeof r[c] === 'number'));
+    const feats = [], names = [];
+    for (const c of num) {
+      const x = Float64Array.from(rows, (r) => (typeof r[c] === 'number' ? r[c] : 0));
+      if (x.every((v) => v === x[0])) continue;
+      const lg = x.every((v) => v >= 0) && U.skew(x) > 1;
+      feats.push(lg ? x.map((v) => Math.log1p(v)) : x); names.push(lg ? 'log1p ' + c : c);
+    }
+    for (const d of cfg.dims) {
+      const cnt = {}; for (const r of rows) cnt[r[d]] = (cnt[r[d]] || 0) + 1;
+      feats.push(Float64Array.from(rows, (r) => -Math.log(cnt[r[d]] / rows.length))); names.push('freq ' + d);
+    }
+    return { feats, names };
+  }
+  function hawkIForest(ctx) {
+    const rows = ctx.rows, cfg = ctx.config, N = rows.length;
+    const { feats, names } = iforestFeatures(rows, cfg, ctx.piiCols);
+    const f = stats.iforest(feats, { trees: 100, sample: 256, seed: 1234 });
+    const k = Math.max(1, Math.round(cfg.contamination * N));
+    const order = U.range(N).sort((a, b) => f.scores[b] - f.scores[a]);
+    const flagged = new Uint8Array(N); order.slice(0, k).forEach((i) => { flagged[i] = 1; });
+    const thr = f.scores[order[k - 1]];
+    return { features: names, nFlagged: k, threshold: thr, scores: f.scores, flagged, order, trees: f.trees, sample: f.sample, height: f.height };
+  }
+  // Rule baseline: target > p99, or foreign (≠ modal country) at night 0–5 h when those columns exist.
+  function ruleBaseline(rows, cfg) {
+    const y = rows.map((r) => r[cfg.target]);
+    const p99 = U.quantile(y, 0.99);
+    const hasC = rows[0] && 'country' in rows[0], hasH = rows[0] && 'hour' in rows[0];
+    let mode = null;
+    if (hasC) { const c = {}; for (const r of rows) c[r.country] = (c[r.country] || 0) + 1; mode = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0]; }
+    const flag = rows.map((r) => (r[cfg.target] > p99 || (hasC && hasH && r.country !== mode && r.hour >= 0 && r.hour <= 5) ? 1 : 0));
+    return { flag, p99, modeCountry: mode, rule: 'amount > p99 (' + U.round(p99, 2) + ')' + (hasC && hasH ? ' or country ≠ ' + mode + ' at 00–05 h' : '') };
+  }
+  function prf(pred, lab, val) {
+    let tp = 0, fp = 0, fn = 0, tpv = 0, totv = 0;
+    for (let i = 0; i < lab.length; i++) {
+      if (lab[i]) totv += val[i];
+      if (pred[i] && lab[i]) { tp++; tpv += val[i]; } else if (pred[i]) fp++; else if (lab[i]) fn++;
+    }
+    const precision = tp + fp ? tp / (tp + fp) : 0, recall = tp + fn ? tp / (tp + fn) : 0;
+    return { tp, fp, fn, flagged: tp + fp, precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0, valueCaught: tpv, valueTotal: totv };
+  }
+
+  /* ======================================================================
+     Lens — drivers, attribution, what-if, ROI (SPEC §4.3)
+     ====================================================================== */
+  // c is nested in d when every value of c maps to a single value of d.
+  function nestedIn(rows, c, d) {
+    const m = new Map();
+    for (const r of rows) { const a = r[c], b = r[d]; if (!m.has(a)) m.set(a, b); else if (m.get(a) !== b) return false; }
+    return true;
+  }
+  function feDesign(rows, ctx, drivers) {
+    const cfg = ctx.config, nDays = ctx.daily.n, t0 = U.parseDate(ctx.daily.dates[0]);
+    const use = rows.filter((r) => typeof r[cfg.target] === 'number' && r[cfg.target] > 0);
+    const dims = [];
+    for (const d of cfg.dims) {
+      const vals = [...new Set(use.map((r) => String(r[d])))].sort();
+      if (vals.length < 2 || vals.length > 50) continue;
+      if (dims.some((x) => nestedIn(use, x.d, d))) continue; // redundant given an included dim
+      dims.push({ d, vals });
+    }
+    const names = ['intercept'];
+    for (const { d, vals } of dims) vals.slice(1).forEach((v) => names.push(d + '=' + v));
+    DOWS.slice(1).forEach((d) => names.push('dow=' + d));
+    const fourier = nDays >= 400;
+    if (fourier) for (let k = 1; k <= 4; k++) names.push('sin' + k, 'cos' + k);
+    names.push('trend');
+    const drv = drivers.filter((d) => use.some((r) => typeof r[d] === 'number')).map((d) => {
+      const xs = use.map((r) => r[d]);
+      return { name: d, log: isLogable(xs), mean: U.mean(xs) };
+    });
+    drv.forEach((d) => names.push(d.log ? 'log ' + d.name : d.name));
+    const X = use.map((r) => {
+      const ms = U.parseDate(r[cfg.time]), day = Math.round((ms - t0) / DAY), dw = U.dow(ms), doy = U.doy(ms);
+      const x = [1];
+      for (const { d, vals } of dims) for (let j = 1; j < vals.length; j++) x.push(String(r[d]) === vals[j] ? 1 : 0);
+      for (let j = 1; j < 7; j++) x.push(dw === j ? 1 : 0);
+      if (fourier) for (let k = 1; k <= 4; k++) { const a = 2 * Math.PI * k * doy / 365.25; x.push(Math.sin(a), Math.cos(a)); }
+      x.push(day / nDays);
+      for (const d of drv) x.push(d.log ? Math.log(r[d.name]) : r[d.name]);
+      return x;
+    });
+    const y = use.map((r) => Math.log(r[cfg.target]));
+    return { X, y, names, dims: dims.map((x) => x.d), drv, n: use.length };
+  }
+  function lensFit(ctx, drivers, rows) {
+    const D = feDesign(rows || ctx.rows, ctx, drivers);
+    if (D.n < D.names.length + 5) return null;
+    const keep = activeCols(D.X, D.X.length);
+    const X = keep.length < D.names.length ? D.X.map((r) => keep.map((j) => r[j])) : D.X;
+    const names = keep.map((j) => D.names[j]);
+    const f = stats.ols(X, D.y, { names });
+    if (!f) return null;
+    const revLike = /revenue|sales|gmv/i.test(ctx.config.target);
+    const drv = D.drv.map((d) => {
+      const j = names.indexOf(d.log ? 'log ' + d.name : d.name);
+      if (j < 0) return null;
+      const o = { name: d.name, log: d.log, mean: d.mean, beta: f.beta[j], se: f.se[j], t: f.t[j], p: f.p[j], ci: f.ci[j] };
+      o.effect = d.log ? o.beta : Math.exp(o.beta) - 1; // elasticity, or % per unit
+      if (d.log && revLike && /price/i.test(d.name)) { o.unitsElasticity = o.beta - 1; o.unitsCi = [o.ci[0] - 1, o.ci[1] - 1]; }
+      return o;
+    }).filter(Boolean);
+    const coefs = names.map((nm, j) => ({ name: nm, beta: f.beta[j], se: f.se[j], t: f.t[j], p: f.p[j], ci: f.ci[j] }));
+    return { names, coefs, drivers: drv, r2: f.r2, adjR2: f.adjR2, n: f.n, k: f.k, df: f.df, sigma: f.sigma, dims: D.dims, logTarget: true };
+  }
+  function lensAttribution(ctx) {
+    const cfg = ctx.config, daily = ctx.daily, n = daily.n, m = cfg.target;
+    if (n < 56) return null;
+    const a0 = n - 56, a1 = n - 28;
+    const sumR = (arr, s, e) => U.sum(arr.slice(s, e));
+    const T0 = sumR(daily.overall[m], a0, a1), T1 = sumR(daily.overall[m], a1, n);
+    const byDim = {};
+    for (const d of cfg.dims) {
+      byDim[d] = Object.entries(daily.dims[d]).map(([v, o]) => {
+        const p = sumR(o[m], a0, a1), c = sumR(o[m], a1, n);
+        return { dim: d, value: v, prior: p, current: c, delta: c - p, pct: p ? (c - p) / p : 0 };
+      }).sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta));
+    }
+    const movers = [].concat(...Object.values(byDim)).sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta)).slice(0, 8);
+    const pd = cfg.group && byDim[cfg.group] ? cfg.group : cfg.dims[0];
+    let mix = null;
+    if (pd) {
+      const vol = cfg.metrics.find((x) => x !== m && /units|qty|quantity|orders|volume/i.test(x)) || '__countRows';
+      const V = (o, s, e) => (vol === '__countRows' ? null : sumR(o[vol], s, e));
+      // volume = row count per day when no unit-like metric exists
+      const rowCount = (keys, s, e) => { let c = 0; for (let i = 0; i < ctx.rows.length; i++) { const t = ctx.rowDay[i]; if (t >= s && t < e && Object.keys(keys).every((k) => String(ctx.rows[i][k]) === keys[k])) c++; } return c; };
+      const vals = Object.keys(daily.dims[pd]);
+      const parts = vals.map((v) => {
+        const o = daily.dims[pd][v];
+        const v0 = vol === '__countRows' ? rowCount({ [pd]: v }, a0, a1) : V(o, a0, a1), v1 = vol === '__countRows' ? rowCount({ [pd]: v }, a1, n) : V(o, a1, n);
+        const t0 = sumR(o[m], a0, a1), t1 = sumR(o[m], a1, n);
+        return { value: v, v0, v1, r0: v0 ? t0 / v0 : 0, r1: v1 ? t1 / v1 : 0 };
+      });
+      const V0 = U.sum(parts.map((p) => p.v0)), V1 = U.sum(parts.map((p) => p.v1)), R0 = V0 ? T0 / V0 : 0;
+      const volume = (V1 - V0) * R0;
+      const mixE = V1 * U.sum(parts.map((p) => ((V1 ? p.v1 / V1 : 0) - (V0 ? p.v0 / V0 : 0)) * p.r0));
+      const rate = V1 * U.sum(parts.map((p) => (V1 ? p.v1 / V1 : 0) * (p.r1 - p.r0)));
+      mix = { dim: pd, volumeMetric: vol === '__countRows' ? 'rows' : vol, volume, mix: mixE, rate };
+    }
+    const wf = pd ? byDim[pd].slice().sort((a, b) => b.delta - a.delta) : [];
+    return { window: 28, priorStart: daily.dates[a0], currentStart: daily.dates[a1], end: daily.dates[n - 1], prior: T0, current: T1, delta: T1 - T0, pct: T0 ? (T1 - T0) / T0 : 0, byDim, movers, mix, primaryDim: pd, waterfall: wf };
+  }
+  // Predicted relative change of the target for driver changes {name: pct} (SPEC §4.3 what-if).
+  function whatifCalc(model, changes, base) {
+    let s = 0, lo = 0, hi = 0;
+    const parts = [];
+    for (const d of (model ? model.drivers : [])) {
+      const p = changes[d.name]; if (!p) continue;
+      const dx = d.log ? Math.log(1 + p) : p * d.mean;
+      const b = d.beta, b1 = d.beta - 1.959964 * d.se, b2 = d.beta + 1.959964 * d.se;
+      s += b * dx; lo += Math.min(b1 * dx, b2 * dx); hi += Math.max(b1 * dx, b2 * dx);
+      parts.push({ name: d.name, pct: p, change: Math.exp(b * dx) - 1 });
+    }
+    const change = Math.exp(s) - 1;
+    return { change, lo: Math.exp(lo) - 1, hi: Math.exp(hi) - 1, base, value: base * (1 + change), valueLo: base * Math.exp(lo), valueHi: base * Math.exp(hi), parts };
+  }
+  function lensROI(ctx, model) {
+    const cfg = ctx.config, spend = (model ? model.drivers : []).find((d) => SPEND.test(d.name) && d.log);
+    if (!spend || !cfg.group) return null;
+    const n = ctx.daily.n, groups = Object.keys(ctx.daily.dims[cfg.group] || {}).sort();
+    const res = [];
+    for (const g of groups) {
+      const rows = ctx.rows.filter((r) => String(r[cfg.group]) === g);
+      const f = lensFit(ctx, model.drivers.map((d) => d.name), rows);
+      const d = f && f.drivers.find((x) => x.name === spend.name);
+      if (!d) continue;
+      let R = 0, S = 0;
+      for (let i = 0; i < ctx.rows.length; i++) if (ctx.rowDay[i] >= n - 28 && String(ctx.rows[i][cfg.group]) === g) { R += ctx.rows[i][cfg.target] || 0; S += ctx.rows[i][spend.name] || 0; }
+      R *= 365 / 28; S *= 365 / 28;
+      const incRev = d.beta * Math.log(1.1) * R, incSpend = 0.1 * S;
+      const roi = incSpend ? incRev / incSpend - 1 : 0;
+      const curve = U.range(21).map((i) => { const mlt = 0.5 + i * 0.05; return { mult: mlt, spend: S * mlt, revenue: R * Math.pow(mlt, d.beta) }; });
+      res.push({ group: g, beta: d.beta, se: d.se, p: d.p, ci: d.ci, revenue: R, spend: S, incRevenue: incRev, incSpend, roi, mroi: S ? d.beta * R / S : 0, ciExcludesZero: d.ci[0] > 0 || d.ci[1] < 0, curve });
+    }
+    if (res.length < 2) return res.length ? { driver: spend.name, groupDim: cfg.group, groups: res, recommendation: null } : null;
+    const sorted = res.slice().sort((a, b) => a.roi - b.roi), lo = sorted[0], hi = sorted[sorted.length - 1];
+    const moved = 0.1 * lo.spend;
+    const gainHi = hi.revenue * (Math.pow(1 + moved / hi.spend, hi.beta) - 1), lossLo = lo.revenue * (1 - Math.pow(0.9, lo.beta));
+    return {
+      driver: spend.name, groupDim: cfg.group, groups: res,
+      recommendation: { from: lo.group, to: hi.group, moved, gain: gainHi - lossLo, gainHi, lossLo,
+        formula: 'R_' + hi.group + '·((1+ΔS/S_' + hi.group + ')^β − 1) − R_' + lo.group + '·(1 − 0.9^β), ΔS = 10% of ' + lo.group + ' spend' },
+    };
+  }
+
+  /* ======================================================================
+     Cartographer — segmentation (SPEC §4.4)
+     ====================================================================== */
+  const SEG_NAMES = { total: ['Core value drivers', 'Long tail'], growth: ['Rising', 'Declining'], volatility: ['Volatile', 'Steady'], margin: ['High margin', 'Low margin'], value: ['High value', 'Low value'], count: ['Core value drivers', 'Long tail'] };
+  function cartographerRun(ctx) {
+    const cfg = ctx.config, rows = ctx.rows, n = ctx.daily.n;
+    if (!cfg.entity.length) return null;
+    const hasGP = rows[0] && typeof rows[0].gross_profit === 'number' && cfg.target !== 'gross_profit';
+    const ent = new Map(), nW = Math.ceil(n / 7), third = Math.floor(n / 3);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i], k = cfg.entity.map((d) => r[d]).join(' × ');
+      let e = ent.get(k);
+      if (!e) { e = { key: k, total: 0, first: 0, last: 0, weeks: new Float64Array(nW), gp: 0, count: 0 }; ent.set(k, e); }
+      const y = r[cfg.target] || 0, t = ctx.rowDay[i];
+      e.total += y; e.count++; e.weeks[Math.floor(t / 7)] += y;
+      if (t < third) e.first += y; if (t >= n - third) e.last += y;
+      if (hasGP) e.gp += r.gross_profit || 0;
+    }
+    const E = [...ent.values()];
+    if (E.length < 6) return null;
+    const fnames = ['total', 'growth', 'volatility', hasGP ? 'margin' : 'value', 'count'];
+    const raw = E.map((e) => {
+      const wm = U.mean(e.weeks), cv = wm ? U.std(e.weeks) / wm : 0;
+      const growth = e.first > 0 ? (e.last - e.first) / e.first : (e.last > 0 ? 1 : 0);
+      return [Math.log1p(Math.max(0, e.total)), U.clamp(growth, -1, 3), cv, hasGP ? (e.total ? e.gp / e.total : 0) : e.total / e.count, Math.log1p(e.count)];
+    });
+    const { Z, mu, sd } = stats.standardize(raw);
+    const r = U.rng(99);
+    let idx = U.range(Z.length);
+    if (idx.length > 1000) { for (let i = idx.length - 1; i > 0; i--) { const j = r.int(i + 1); [idx[i], idx[j]] = [idx[j], idx[i]]; } idx = idx.slice(0, 1000).sort((a, b) => a - b); }
+    const tries = [];
+    for (let k = 2; k <= 5; k++) {
+      const km = stats.kmeans(Z, k, { seed: 17 + k, nInit: 5 });
+      tries.push({ k, km, silhouette: stats.silhouette(Z, km.labels, idx) });
+    }
+    const best = tries.reduce((a, b) => (b.silhouette > a.silhouette ? b : a));
+    const used = new Set();
+    const clusters = best.km.centroids.map((c, ci) => {
+      const order = c.map((v, j) => [j, v]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+      let name = null;
+      for (const [j, v] of order) { const nm = SEG_NAMES[fnames[j]][v >= 0 ? 0 : 1]; if (!used.has(nm)) { name = nm; break; } }
+      name = name || 'Segment ' + (ci + 1); used.add(name);
+      const members = E.map((e, i) => (best.km.labels[i] === ci ? i : -1)).filter((i) => i >= 0);
+      const prof = fnames.map((_, j) => U.mean(members.map((i) => raw[i][j])));
+      return { id: ci, name, size: members.length, centroid: c, profile: Object.fromEntries(fnames.map((f, j) => [f, j === 0 ? Math.expm1(prof[0]) : j === 4 ? Math.expm1(prof[4]) : prof[j]])), totalTarget: U.sum(members.map((i) => E[i].total)), members: members.slice(0, 12).map((i) => E[i].key) };
+    });
+    const totAll = U.sum(E.map((e) => e.total)) || 1;
+    clusters.forEach((c) => { c.share = c.totalTarget / totAll; });
+    const pca = stats.pca(Z, 2);
+    return {
+      entity: cfg.entity, nEntities: E.length, features: fnames, k: best.k, silhouette: best.silhouette, tries: tries.map((t) => ({ k: t.k, silhouette: t.silhouette, inertia: t.km.inertia })),
+      clusters, points: E.map((e, i) => ({ key: e.key, cluster: best.km.labels[i], x: pca.scores[i][0], y: pca.scores[i][1] })), pca: { explained: pca.explained, components: pca.components },
+      labels: best.km.labels, Z, mu, sd, sampleIdx: idx.length < Z.length ? idx : null,
+    };
+  }
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
-    _agents: { guardianRun, sentinelRun, profilerRun },
+    _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt },
   };
 });

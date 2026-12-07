@@ -28,11 +28,11 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Mean-shift break detection, Page-Hinkley, fixed-share Hedge. Tests on synthetic step series.
 
 ## M4 — Analytical agents
-- [ ] Oracle with two-fold honest evaluation and conformal bands (§4.1).
-- [ ] Hawk time-series incidents + isolation forest + ground-truth evaluation (§4.2).
-- [ ] Lens: FE regression, attribution, what-if, ROI (§4.3).
-- [ ] Cartographer (§4.4), Tectonic (§4.5).
-- [ ] Tests for SPEC §10.2 and §10.3 criteria.
+- [x] Oracle with two-fold honest evaluation and conformal bands (§4.1).
+- [x] Hawk time-series incidents + isolation forest + ground-truth evaluation (§4.2).
+- [x] Lens: FE regression, attribution, what-if, ROI (§4.3).
+- [x] Cartographer (§4.4), Tectonic (§4.5).
+- [x] Tests for SPEC §10.2 and §10.3 criteria (detection level here; verification-level assertions added in M5).
 
 ## M5 — Critic, dialogues, Strategist, Narrator
 - [ ] Critic rules table (§5) with reasons; trust updates.
