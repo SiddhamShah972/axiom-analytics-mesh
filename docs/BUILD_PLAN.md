@@ -8,11 +8,11 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `tests/smoke.js` placeholder.
 
 ## M1 — Utilities & data (§2)
-- [ ] `U`: RNG, randn, stats helpers, UTC dates, normCdf/pval, SHA-256, FNV-1a.
-- [ ] Tests: SHA-256 vs Node `crypto` on 5 strings incl. empty and 1 MB; RNG determinism; median/quantile/MAD known values.
-- [ ] `data.retail(seed)` and `data.bank(seed)` exactly per §2.3–2.4 with `truth` lists.
-- [ ] `parseCSV`, `inferSchema` (§3.3) + tests (quoted fields, CRLF, type detection, PII detection).
-- [ ] `scripts/export-data.js` → `data/retail.csv`, `data/bank.csv`.
+- [x] `U`: RNG, randn, stats helpers, UTC dates, normCdf/pval, SHA-256, FNV-1a.
+- [x] Tests: SHA-256 vs Node `crypto` on 5 strings incl. empty and 1 MB; RNG determinism; median/quantile/MAD known values.
+- [x] `data.retail(seed)` and `data.bank(seed)` exactly per §2.3–2.4 with `truth` lists.
+- [x] `parseCSV`, `inferSchema` (§3.3) + tests (quoted fields, CRLF, type detection, PII detection).
+- [x] `scripts/export-data.js` → `data/retail.csv`, `data/bank.csv`.
 
 ## M2 — Bus, Guardian, Sentinel, Profiler (§3)
 - [ ] `Bus` with logged messages; agent base with Beta trust.
