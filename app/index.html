@@ -112,7 +112,8 @@ main { max-width: 1400px; margin: 0 auto; padding: 1rem; }
 .row .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--context); min-width: 2px; }
 .row .fill.acc { background: var(--accent); }
 .row .fill.ink { background: var(--ink); }
-.row .val { position: absolute; right: 6px; top: 1px; font-size: .8125rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.row .val { position: absolute; right: 4px; top: 2px; font-size: .8125rem; line-height: 18px; color: var(--ink); background: var(--panel); padding: 0 5px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.row .val:empty { display: none; }
 .row .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
 .legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; font-size: .8125rem; color: var(--ink-2); margin-top: .35rem; }
 .legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c, var(--context)); vertical-align: middle; margin-right: .35rem; }
@@ -135,6 +136,7 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
 @media (max-width: 420px) { .inc-grid { grid-template-columns: 1fr; } }
 .inc { border: 1px solid var(--line); border-radius: 12px; padding: .75rem .85rem; background: var(--panel); min-width: 0; }
 .inc h3 { overflow-wrap: anywhere; }
+.inc b.num { white-space: nowrap; }
 .log { max-height: 520px; overflow: auto; display: grid; gap: .35rem; font-size: .875rem; }
 .msg { border-left: 3px solid var(--line); padding: .3rem .6rem; background: var(--panel-2); border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
 .msg.dlg { border-left-color: var(--accent); }
@@ -143,6 +145,7 @@ details summary { cursor: pointer; min-height: 44px; display: flex; align-items:
 .agent { border: 1px solid var(--line); border-radius: 12px; padding: .7rem .8rem; }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .6rem; }
 .slider { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr 4.5rem; gap: .6rem; align-items: center; margin: .25rem 0; }
+.slider label { overflow-wrap: anywhere; min-width: 0; }
 .slider input[type=range] { width: 100%; min-height: 44px; accent-color: var(--accent); }
 .drop { border: 2px dashed var(--line); border-radius: 14px; padding: 1.2rem; text-align: center; color: var(--ink-2); }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }

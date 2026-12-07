@@ -183,7 +183,7 @@
     return '<div class="explain" data-explain="' + esc(id) + '"><div><b>What this shows:</b> ' + esc(e.what) + '</div><div><b>How to read it:</b> ' + esc(e.read) + '</div><div><b>So what:</b> ' + esc(e.sowhat) + '</div></div>';
   }
   function card(id, title, sub, body, cls) {
-    return '<section class="card ' + (cls || '') + '"' + (id ? ' data-chart="' + esc(id) + '"' : '') + '><header><h2>' + esc(title) + '</h2>' + (sub ? '<span class="sub">' + sub + '</span>' : '') + '</header>' + body + (id ? explain(id) : '') + '</section>';
+    return '<section class="card ' + (cls || '') + '"' + (id ? ' data-chart="' + esc(id) + '"' : '') + '><header><h2>' + esc(title) + '</h2>' + (sub ? '<span class="sub">' + (sub.html || esc(sub)) + '</span>' : '') + '</header>' + body + (id ? explain(id) : '') + '</section>';
   }
   const synth = () => (S.st && S.st.dataset.synthetic ? '<span class="badge synthetic" title="Generated with injected incidents and known ground truth">Synthetic demo data</span> ' : '');
   const viewHead = (title, sub) => '<div style="display:flex;gap:.6rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.75rem"><h1>' + esc(title) + '</h1>' + synth() + '<span class="muted small">' + esc(S.st.dataset.name) + ' · ' + S.st.dataset.nRows.toLocaleString('en-US') + ' rows' + (sub ? ' · ' + esc(sub) : '') + '</span></div>';
@@ -205,7 +205,7 @@
     const back = Math.min(d.n, 180);
     h += '<div class="grid" style="margin-top:1rem">';
     h += '<div class="span-8">' + card('overview.main', tgt + ': last ' + back + ' days and the next ' + fc.h + ' (' + money(fc.future.total) + ' forecast)', 'actual · forecast · 90% band', '<div class="chart" data-plot="main"></div>' + legend([{ label: 'Actual', color: 'var(--ink)' }, { label: 'Forecast', color: 'var(--accent)' }, { label: 'Verified incident', color: 'var(--accent)', dot: true }])) + '</div>';
-    h += '<div class="span-4">' + card('overview.mesh', st.messages.length + ' messages between 11 agents + Conductor', '<a href="#mesh">open mesh →</a>', '<div class="chart" data-plot="minimesh"></div>') + '</div>';
+    h += '<div class="span-4">' + card('overview.mesh', st.messages.length + ' messages between 11 agents + Conductor', { html: '<a href="#mesh">open mesh →</a>' }, '<div class="chart" data-plot="minimesh"></div>') + '</div>';
     h += '<div class="span-7">' + actionsCard() + '</div>';
     h += '<div class="span-5"><section class="card"><header><h2>Executive brief</h2></header><ul class="brief">' + st.narrative.brief.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul></section></div>';
     h += '</div>';
@@ -292,4 +292,631 @@
   // expose helpers for the view module below
   A.ui._ = { esc, S, $, money, pct, pctAbs, num, metricFmt, shortDate, statusBadge, showTip, hideTip, mount, niceTicks, axisFmt, lineChart, barRows, legend, bindTips, meshGraph, edgesOf, explain, card, synth, viewHead, actionsCard, VIEWS, LABELS, render, runMesh, datasetFor, reduced, SERIES, FILL };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+
+/* ======================================================================
+   M8 views: mesh, forecast, anomalies, drivers, segments, learning, data, security, skills.
+   Registers into AXIOM.ui._.VIEWS. Every data-derived string is passed through esc().
+   ====================================================================== */
+(function () {
+  'use strict';
+  const A = window.AXIOM, U = A.U, X = A.ui._;
+  const { esc, S, $, money, pct, pctAbs, num, shortDate, statusBadge, showTip, hideTip, mount, niceTicks, axisFmt, lineChart, barRows, legend, bindTips, meshGraph, card, viewHead, actionsCard, VIEWS, LABELS, SERIES } = X;
+  const q = (sel, root) => (root || document).querySelector(sel);
+  const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const fmtP = (p) => (p < 1e-4 ? p.toExponential(1) : p.toFixed(4));
+  const agentName = (id) => (A.AGENT_LIST.find((a) => a[0] === id) || [id, id])[1];
+  const visCols = (row) => Object.keys(row).filter((k) => k[0] !== '_');
+  const grid = (cells) => '<div class="grid" style="margin-top:1rem">' + cells.join('') + '</div>';
+  const span = (n, html) => '<div class="span-' + n + '">' + html + '</div>';
+  const cur2 = () => (S.st ? S.st.config.currency : 'USD');
+  const roiMax = (roi) => Math.max(1.1, ...roi.groups.map((g) => 1 + g.roi)) * 1.05;
+  const note = (t) => '<p class="small muted">' + esc(t) + '</p>';
+
+  /* ---------- small SVG chart primitives ---------- */
+  // sparkline: actual (ink) vs expected (grey, dashed), incident window shaded pink
+  function spark(el, sp, w0, w1) {
+    mount(el, (el, W) => {
+      const H = 74, m = 4, n = sp.actual.length;
+      const vals = sp.actual.concat(sp.expected).filter((v) => v !== null && isFinite(v));
+      let lo = Math.min(...vals), hi = Math.max(...vals); if (hi === lo) hi = lo + 1;
+      const x = (i) => m + (n <= 1 ? 0 : (i / (n - 1)) * (W - 2 * m)), y = (v) => H - m - ((v - lo) / (hi - lo)) * (H - 2 * m);
+      const path = (a) => a.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1)).join('');
+      const a = Math.max(0, w0), b = Math.min(n - 1, w1), half = n > 1 ? (W - 2 * m) / (n - 1) / 2 : 4;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Incident sparkline">';
+      s += '<rect x="' + (x(a) - half).toFixed(1) + '" y="0" width="' + (x(b) - x(a) + 2 * half).toFixed(1) + '" height="' + H + '" style="fill:var(--accent-soft)"/>';
+      s += '<path d="' + path(sp.expected) + '" style="stroke:var(--context);stroke-width:1.5;fill:none;stroke-dasharray:4 3"/>';
+      s += '<path d="' + path(sp.actual) + '" style="stroke:var(--ink);stroke-width:2;fill:none;stroke-linejoin:round"/>';
+      s += '<rect class="hit" x="0" y="0" width="' + W + '" height="' + H + '" style="fill:transparent"/></svg>';
+      el.innerHTML = s;
+      const hit = q('.hit', el);
+      hit.addEventListener('mousemove', (e) => {
+        const r = el.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left - m) / (W - 2 * m)) * (n - 1))));
+        showTip('<b>' + esc(sp.dates[i]) + '</b><br>actual ' + esc(U.fmtNum(sp.actual[i])) + '<br>expected ' + esc(U.fmtNum(sp.expected[i])), e.clientX, e.clientY);
+      });
+      hit.addEventListener('mouseleave', hideTip);
+    });
+  }
+
+  // coefficient dot-and-whisker chart: rows {label, sub, est, lo, hi, sig, tip}
+  function dotCI(el, rows) {
+    mount(el, (el, W) => {
+      const narrow = W < 520, lw = narrow ? Math.min(150, W * 0.42) : 210, rh = 46, top = 8, H = top + rows.length * rh + 26;
+      const iw = Math.max(40, W - lw - 16);
+      let lo = Math.min(0, ...rows.map((r) => r.lo)), hi = Math.max(0, ...rows.map((r) => r.hi));
+      const pad = (hi - lo) * 0.08 || 0.1; lo -= pad; hi += pad;
+      const ticks = niceTicks(lo, hi, narrow ? 3 : 5); lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks[ticks.length - 1]);
+      const x = (v) => lw + ((v - lo) / (hi - lo)) * iw;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Driver coefficients with 95% confidence intervals">';
+      s += '<g class="grid">' + ticks.map((t) => '<line x1="' + x(t).toFixed(1) + '" x2="' + x(t).toFixed(1) + '" y1="' + top + '" y2="' + (H - 22) + '"/>').join('') + '</g>';
+      s += ticks.map((t) => '<text x="' + x(t).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(axisFmt((v) => v.toFixed(2))(t)) + '</text>').join('');
+      s += '<line x1="' + x(0).toFixed(1) + '" x2="' + x(0).toFixed(1) + '" y1="' + top + '" y2="' + (H - 22) + '" style="stroke:var(--ink-3);stroke-width:1.5"/>';
+      rows.forEach((r, i) => {
+        const cy = top + i * rh + rh / 2, col = r.sig ? 'var(--accent)' : 'var(--context)';
+        s += '<text x="0" y="' + (cy - 3).toFixed(1) + '" class="lbl-strong">' + esc(r.label) + '</text><text x="0" y="' + (cy + 13).toFixed(1) + '">' + esc(r.sub) + '</text>';
+        s += '<g tabindex="0" data-tip="' + esc(r.tip) + '"><rect x="' + lw + '" y="' + (cy - rh / 2) + '" width="' + iw + '" height="' + rh + '" style="fill:transparent"/>';
+        s += '<line x1="' + x(r.lo).toFixed(1) + '" x2="' + x(r.hi).toFixed(1) + '" y1="' + cy + '" y2="' + cy + '" style="stroke:' + col + ';stroke-width:2;stroke-linecap:round"/>';
+        s += '<circle cx="' + x(r.est).toFixed(1) + '" cy="' + cy + '" r="6" style="fill:' + col + ';stroke:var(--panel);stroke-width:2"/></g>';
+      });
+      el.innerHTML = s + '</svg>';
+      bindTips(el);
+    });
+  }
+
+  // generic x/y chart for numeric x (response curves). series {name, xs, ys, color, mark: index of "today"}
+  function xyChart(el, o) {
+    mount(el, (el, W) => {
+      const H = o.height || 260, narrow = W < 520, m = { l: narrow ? 50 : 62, r: narrow ? 58 : 80, t: 12, b: 34 };
+      const iw = Math.max(20, W - m.l - m.r), ih = H - m.t - m.b;
+      const xs = o.series.flatMap((s) => s.xs), ys = o.series.flatMap((s) => s.ys);
+      let xl = Math.min(...xs), xh = Math.max(...xs), yl = Math.min(...ys), yh = Math.max(...ys);
+      const yt = niceTicks(yl, yh, narrow ? 3 : 4); yl = Math.min(yl, yt[0]); yh = Math.max(yh, yt[yt.length - 1]);
+      const xt = niceTicks(xl, xh, narrow ? 3 : 5).filter((t) => t >= xl - 1e-9 && t <= xh + 1e-9);
+      const x = (v) => m.l + ((v - xl) / (xh - xl || 1)) * iw, y = (v) => m.t + ih - ((v - yl) / (yh - yl || 1)) * ih;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(o.aria || 'chart') + '">';
+      s += '<g class="grid">' + yt.map((t) => '<line x1="' + m.l + '" x2="' + (m.l + iw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '"/>').join('') + '</g>';
+      s += yt.map((t) => '<text x="' + (m.l - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + esc(axisFmt(o.yFmt)(t)) + '</text>').join('');
+      s += xt.map((t) => '<text x="' + x(t).toFixed(1) + '" y="' + (H - 14) + '" text-anchor="middle">' + esc(o.xFmt(t)) + '</text>').join('');
+      if (o.xLabel) s += '<text x="' + (m.l + iw) + '" y="' + (H - 1) + '" text-anchor="end">' + esc(o.xLabel) + '</text>';
+      const ends = [];
+      o.series.forEach((sr) => {
+        s += '<path d="' + sr.xs.map((v, i) => (i ? 'L' : 'M') + x(v).toFixed(1) + ',' + y(sr.ys[i]).toFixed(1)).join('') + '" style="stroke:' + sr.color + ';stroke-width:2;fill:none"/>';
+        if (sr.mark !== undefined) s += '<circle tabindex="0" cx="' + x(sr.xs[sr.mark]).toFixed(1) + '" cy="' + y(sr.ys[sr.mark]).toFixed(1) + '" r="5" style="fill:' + sr.color + ';stroke:var(--panel);stroke-width:2" data-tip="' + esc(sr.name + ' today\n' + o.tip(sr, sr.mark)) + '"/>';
+        const L = sr.xs.length - 1; ends.push({ x: x(sr.xs[L]), y: y(sr.ys[L]), t: sr.name });
+      });
+      ends.sort((a, b) => a.y - b.y); for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+      ends.forEach((e) => { s += '<text x="' + (e.x + 6).toFixed(1) + '" y="' + (e.y + 4).toFixed(1) + '" class="lbl-strong">' + esc(e.t) + '</text>'; });
+      el.innerHTML = s + '</svg>';
+      bindTips(el);
+    });
+  }
+
+  // waterfall: start total → signed contributions → end total. pink = negative.
+  function waterfall(el, o) {
+    mount(el, (el, W) => {
+      const items = [{ label: o.startLabel, v: o.start, total: true }].concat(o.steps.map((s) => ({ label: s.label, v: s.delta }))).concat([{ label: o.endLabel, v: o.end, total: true }]);
+      const narrow = W < 520, H = o.height || 280, m = { l: narrow ? 52 : 64, r: 8, t: 22, b: narrow ? 52 : 40 };
+      const iw = W - m.l - m.r, ih = H - m.t - m.b, n = items.length, bw = iw / n;
+      let run = 0; const segs = items.map((it) => { if (it.total) { run = it.v; return { a: 0, b: it.v, it }; } const a = run; run += it.v; return { a, b: run, it }; });
+      const vals = segs.flatMap((s) => [s.a, s.b]).filter((v, i) => !(segs[Math.floor(i / 2)].it.total && i % 2 === 0));
+      let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.25 || hi * 0.05; lo = Math.max(0, lo - pad); hi += pad * 0.4;
+      const ticks = niceTicks(lo, hi, 3); lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks[ticks.length - 1]);
+      const y = (v) => m.t + ih - ((Math.max(lo, v) - lo) / (hi - lo)) * ih;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Change attribution waterfall">';
+      s += '<g class="grid">' + ticks.map((t) => '<line x1="' + m.l + '" x2="' + (m.l + iw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '"/>').join('') + '</g>';
+      s += ticks.map((t) => '<text x="' + (m.l - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + esc(axisFmt(money)(t)) + '</text>').join('');
+      segs.forEach((sg, i) => {
+        const x0 = m.l + i * bw + bw * 0.14, w = bw * 0.72, top = y(Math.max(sg.a, sg.b)), bot = y(Math.min(sg.a, sg.b));
+        const col = sg.it.total ? 'var(--ink)' : sg.it.v < 0 ? 'var(--accent)' : 'var(--context)';
+        s += '<rect tabindex="0" x="' + x0.toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + Math.max(2, bot - top).toFixed(1) + '" rx="3" style="fill:' + col + '" data-tip="' + esc(sg.it.label + '\n' + (sg.it.total ? money(sg.it.v) : (sg.it.v >= 0 ? '+' : '') + money(sg.it.v))) + '"/>';
+        if (!narrow || sg.it.total) s += '<text x="' + (x0 + w / 2).toFixed(1) + '" y="' + (top - 5).toFixed(1) + '" text-anchor="middle" class="lbl-strong">' + esc(sg.it.total ? axisFmt(money)(sg.it.v) : (sg.it.v >= 0 ? '+' : '−') + axisFmt(money)(Math.abs(sg.it.v))) + '</text>';
+        const lab = sg.it.label.length > 12 && narrow ? sg.it.label.slice(0, 11) + '…' : sg.it.label;
+        s += narrow ? '<text transform="translate(' + (x0 + w / 2).toFixed(1) + ',' + (H - m.b + 12) + ') rotate(35)" text-anchor="start">' + esc(lab) + '</text>' : '<text x="' + (x0 + w / 2).toFixed(1) + '" y="' + (H - m.b + 18) + '" text-anchor="middle">' + esc(lab) + '</text>';
+      });
+      el.innerHTML = s + '</svg>';
+      bindTips(el);
+    });
+  }
+
+  // scatter coloured by cluster, direct labels at cluster centroids
+  function scatter(el, o) {
+    mount(el, (el, W) => {
+      const H = o.height || Math.min(420, Math.max(260, W * 0.62)), m = { l: 36, r: 12, t: 12, b: 30 };
+      const iw = W - m.l - m.r, ih = H - m.t - m.b, P = o.points;
+      const xl = Math.min(...P.map((p) => p.x)), xh = Math.max(...P.map((p) => p.x)), yl = Math.min(...P.map((p) => p.y)), yh = Math.max(...P.map((p) => p.y));
+      const px = (xh - xl) * 0.06 || 1, py = (yh - yl) * 0.08 || 1;
+      const x = (v) => m.l + ((v - xl + px) / (xh - xl + 2 * px)) * iw, y = (v) => m.t + ih - ((v - yl + py) / (yh - yl + 2 * py)) * ih;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(o.aria) + '">';
+      s += '<line x1="' + m.l + '" x2="' + (m.l + iw) + '" y1="' + y(0).toFixed(1) + '" y2="' + y(0).toFixed(1) + '" style="stroke:var(--grid)"/><line y1="' + m.t + '" y2="' + (m.t + ih) + '" x1="' + x(0).toFixed(1) + '" x2="' + x(0).toFixed(1) + '" style="stroke:var(--grid)"/>';
+      s += '<text x="' + (m.l + iw) + '" y="' + (H - 8) + '" text-anchor="end">' + esc(o.xLabel) + ' →</text><text x="' + m.l + '" y="' + (H - 8) + '">' + esc(o.yLabel) + ' ↑</text>';
+      const r = P.length > 400 ? 3 : 5;
+      P.forEach((p) => { s += '<circle' + (P.length <= 200 ? ' tabindex="0"' : '') + ' cx="' + x(p.x).toFixed(1) + '" cy="' + y(p.y).toFixed(1) + '" r="' + r + '" style="fill:' + SERIES[p.c % SERIES.length] + ';fill-opacity:.85;stroke:var(--panel);stroke-width:1.5" data-tip="' + esc(p.tip) + '"/>'; });
+      (o.labels || []).forEach((l) => {
+        const lx = Math.max(m.l + 4, Math.min(m.l + iw - 4, x(l.x))), ly = Math.max(m.t + 14, y(l.y) - 12);
+        const anchor = lx > m.l + iw * 0.7 ? 'end' : lx < m.l + iw * 0.3 ? 'start' : 'middle';
+        s += '<text x="' + lx.toFixed(1) + '" y="' + ly.toFixed(1) + '" text-anchor="' + anchor + '" class="lbl-strong" style="paint-order:stroke;stroke:var(--panel);stroke-width:4px">' + esc(l.text) + '</text>';
+      });
+      el.innerHTML = s + '</svg>';
+      bindTips(el);
+    });
+  }
+
+  // stacked area of shares (sum to 1) over dates
+  function stacked(el, o) {
+    mount(el, (el, W) => {
+      const H = o.height || 240, narrow = W < 520, m = { l: 44, r: narrow ? 86 : 120, t: 10, b: 30 };
+      const iw = W - m.l - m.r, ih = H - m.t - m.b, n = o.dates.length;
+      const x = (i) => m.l + (i / (n - 1)) * iw, y = (v) => m.t + ih - v * ih;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(o.aria) + '">';
+      [0, 0.5, 1].forEach((t) => { s += '<text x="' + (m.l - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + (t * 100) + '%</text>'; });
+      const cum = new Array(n).fill(0), ends = [];
+      o.layers.forEach((L, k) => {
+        const lo = cum.slice(); L.values.forEach((v, i) => { cum[i] += v; });
+        let d = 'M' + x(0).toFixed(1) + ',' + y(cum[0]).toFixed(1);
+        for (let i = 1; i < n; i++) d += 'L' + x(i).toFixed(1) + ',' + y(cum[i]).toFixed(1);
+        for (let i = n - 1; i >= 0; i--) d += 'L' + x(i).toFixed(1) + ',' + y(lo[i]).toFixed(1);
+        s += '<path d="' + d + 'Z" style="fill:' + SERIES[k] + ';stroke:var(--panel);stroke-width:1.5"/>';
+        ends.push({ y: y((cum[n - 1] + lo[n - 1]) / 2), t: L.name + ' ' + pctAbs(L.values[n - 1], 0), w: L.values[n - 1] });
+      });
+      ends.sort((a, b) => a.y - b.y); for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+      ends.forEach((e) => { s += '<text x="' + (m.l + iw + 6) + '" y="' + (e.y + 4).toFixed(1) + '">' + esc(e.t) + '</text>'; });
+      const nx = narrow ? 3 : 5; for (let k = 0; k < nx; k++) { const i = Math.round((k / (nx - 1)) * (n - 1)); s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + (k === 0 ? 'start' : k === nx - 1 ? 'end' : 'middle') + '">' + esc(shortDate(o.dates[i])) + '</text>'; }
+      (o.vlines || []).forEach((i) => { s += '<line x1="' + x(i).toFixed(1) + '" x2="' + x(i).toFixed(1) + '" y1="' + m.t + '" y2="' + (m.t + ih) + '" style="stroke:var(--ink);stroke-dasharray:4 4;stroke-width:1.5"/>'; });
+      s += '<line class="xh" y1="' + m.t + '" y2="' + (m.t + ih) + '" style="stroke:var(--ink);stroke-width:1;display:none"/><rect class="hit" x="' + m.l + '" y="' + m.t + '" width="' + iw + '" height="' + ih + '" style="fill:transparent"/>';
+      el.innerHTML = s + '</svg>';
+      const hit = q('.hit', el), xh = q('.xh', el);
+      hit.addEventListener('mousemove', (e) => {
+        const r = el.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left - m.l) / iw) * (n - 1))));
+        xh.setAttribute('x1', x(i)); xh.setAttribute('x2', x(i)); xh.style.display = '';
+        showTip('<b>' + esc(o.dates[i]) + '</b>' + o.layers.map((L) => '<br>' + esc(L.name) + ': ' + pctAbs(L.values[i], 0)).join(''), e.clientX, e.clientY);
+      });
+      hit.addEventListener('mouseleave', () => { xh.style.display = 'none'; hideTip(); });
+    });
+  }
+
+  /* ---------- 2. Agent mesh ---------- */
+  function vMesh() {
+    const st = S.st, topics = [...new Set(st.messages.map((m) => m.topic))];
+    const nDlg = st.messages.filter((m) => m.dialogue).length;
+    let h = viewHead('Agent mesh', st.messages.length + ' messages');
+    h += grid([
+      span(7, card('mesh.graph', 'The Critic is in ' + st.messages.filter((m) => m.from === 'critic' || m.to === 'critic').length + ' of ' + st.messages.length + ' messages; ' + nDlg + ' belong to the six dialogues', 'edge width = messages',
+        '<div class="filters"><button class="btn primary" id="replayBtn" type="button">Replay conversation</button>' +
+        '<label class="small muted">Agent <select id="fAgent"><option value="">All agents</option>' + st.agents.map((a) => '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>').join('') + '</select></label>' +
+        '<label class="small muted">Topic <select id="fTopic"><option value="">All topics</option>' + topics.map((t) => '<option>' + esc(t) + '</option>').join('') + '</select></label></div>' +
+        (X.reduced() ? '<p class="small muted" id="rmNote">Reduced motion is on: replay shows messages one by one without the moving pulse.</p>' : '') +
+        '<div class="chart" data-plot="mesh"></div>' + legend([{ label: 'Messages between agents', color: 'var(--context)' }, { label: 'Involving the Critic', color: 'var(--accent)' }]))),
+      span(5, '<section class="card tech"><header><h2>Message log</h2><span class="sub" id="logCount"></span></header><div class="log" id="log" aria-live="polite"></div></section>'),
+      span(12, '<section class="card"><header><h2>Agents — trust is a Beta posterior over verified vs rejected findings</h2><span class="sub">bar = 90% credible interval · tick = mean</span></header><div class="agents">' + st.agents.map(agentCard).join('') + '</div></section>'),
+    ]);
+    $('view').innerHTML = h;
+    meshGraph(q('[data-plot=mesh]'), st, {});
+    const filt = () => { const a = $('fAgent').value, t = $('fTopic').value; return st.messages.filter((m) => (!a || m.from === a || m.to === a || (a === 'conductor' && m.to === '*')) && (!t || m.topic === t)); };
+    const showLog = (msgs) => { $('log').innerHTML = msgs.map(msgHtml).join(''); $('logCount').textContent = msgs.length + ' shown'; };
+    const refilter = () => { stopReplay(); showLog(filt()); highlight(); };
+    const highlight = () => {
+      const a = $('fAgent').value;
+      qa('[data-plot=mesh] line[data-edge]').forEach((l) => { l.style.opacity = !a || l.getAttribute('data-edge').split('|').includes(a) ? '' : '0.12'; });
+    };
+    $('fAgent').addEventListener('change', refilter); $('fTopic').addEventListener('change', refilter);
+    showLog(filt());
+    $('replayBtn').addEventListener('click', () => { if (S.replay) { stopReplay(); showLog(filt()); } else replay(filt()); });
+  }
+  function stopReplay() {
+    if (S.replay) clearTimeout(S.replay); S.replay = null; S.replayTok = null;
+    const b = $('replayBtn'); if (b) b.textContent = 'Replay conversation';
+    const p = q('[data-plot=mesh] .pulse'); if (p) p.style.display = 'none';
+  }
+  function replay(msgs) {
+    const log = $('log'), btn = $('replayBtn'), tok = {}; S.replayTok = tok;
+    log.innerHTML = ''; btn.textContent = 'Stop replay';
+    let k = 0;
+    const step = () => {
+      if (S.replayTok !== tok || !log.isConnected) return;
+      if (k >= msgs.length) { stopReplay(); return; }
+      const m = msgs[k++];
+      log.insertAdjacentHTML('beforeend', msgHtml(m)); log.scrollTop = log.scrollHeight;
+      $('logCount').textContent = k + ' / ' + msgs.length;
+      const g = q('[data-plot=mesh]'), pos = g && g.__pos, to = m.to === '*' ? 'conductor' : m.to;
+      if (pos && pos[m.from] && pos[to] && !X.reduced()) pulse(g, pos[m.from], pos[m.from === to ? 'conductor' : to], tok);
+      S.replay = setTimeout(step, X.reduced() ? 900 : 650);
+    };
+    step();
+  }
+  function pulse(g, a, b, tok) {
+    const p = q('.pulse', g); if (!p) return;
+    p.style.display = ''; const t0 = performance.now(), dur = 480;
+    const f = (t) => {
+      if (S.replayTok !== tok) return;
+      const u = Math.min(1, (t - t0) / dur), e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      p.setAttribute('cx', a[0] + (b[0] - a[0]) * e); p.setAttribute('cy', a[1] + (b[1] - a[1]) * e);
+      if (u < 1) requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+  }
+  function msgHtml(m) {
+    return '<div class="msg' + (m.dialogue ? ' dlg' : '') + '"><div class="meta">#' + m.step + ' · ' + esc(agentName(m.from)) + ' → ' + esc(m.to === '*' ? 'all' : agentName(m.to)) + ' · ' + esc(m.topic) + (m.dialogue ? ' · dialogue ' + esc(m.dialogue) : '') + '</div>' + esc(m.text) + '</div>';
+  }
+  function agentCard(a) {
+    const t = a.trust;
+    return '<div class="agent"><div style="display:flex;justify-content:space-between;gap:.5rem;align-items:baseline"><h3>' + esc(a.name) + '</h3><span class="badge' + (a.status === 'done' ? ' ok' : '') + '">' + esc(a.status) + '</span></div>' +
+      '<div class="small muted">' + esc(a.role) + '</div>' +
+      '<div class="small" style="margin-top:.4rem">Trust <b class="num">' + pctAbs(t.mean, 0) + '</b> <span class="muted">(90% ' + pctAbs(t.lo, 0) + '–' + pctAbs(t.hi, 0) + ', Beta(' + num(t.a) + ', ' + num(t.b) + '))</span></div>' +
+      '<div class="row" style="grid-template-columns:1fr"><div class="track" title="90% credible interval"><div class="fill" style="left:' + (t.lo * 100).toFixed(1) + '%;width:' + ((t.hi - t.lo) * 100).toFixed(1) + '%"></div><div class="tick" style="left:calc(' + (t.mean * 100).toFixed(1) + '% - 1px)"></div></div></div>' +
+      '<div class="small muted">sent ' + a.sent + ' · received ' + a.received + '</div></div>';
+  }
+
+  /* ---------- 3. Forecast ---------- */
+  function vForecast() {
+    const st = S.st, fc = st.forecast, bt = fc.backtest, cv = fc.coverage;
+    const best = fc.models.slice().sort((a, b) => a.wapeB - b.wapeB)[0];
+    let h = viewHead('Forecast', 'honest two-fold backtest');
+    h += grid([
+      span(12, card('forecast.backtest', 'Held-out ' + fc.h + ' days: ensemble error ' + pctAbs(fc.ensemble.wapeB, 2) + ' vs ' + pctAbs(fc.ensemble.naiveWapeB, 2) + ' for seasonal naive', 'fold B · trained on earlier data only',
+        '<div class="chart" data-plot="bt"></div>' + legend([{ label: 'Actual', color: 'var(--ink)' }, { label: 'Ensemble', color: 'var(--accent)' }, { label: 'Individual models', color: 'var(--context)' }]))),
+      span(7, card('forecast.errors', 'Best single model: ' + best.name + ' at ' + pctAbs(best.wapeB, 2) + '; the ensemble beats ' + fc.models.filter((m) => m.wapeB > fc.ensemble.wapeB).length + ' of ' + fc.models.length, 'WAPE on fold B · label = ensemble weight',
+        barRows(fc.models.map((m) => ({ label: m.name, sub: 'weight ' + pctAbs(m.weight, 0), value: m.wapeB, display: pctAbs(m.wapeB, 2), cls: '' })).concat([{ label: 'Ensemble', sub: fc.ensemble.fallback ? 'fallback: ' + fc.ensemble.fallback : 'weighted', value: fc.ensemble.wapeB, display: pctAbs(fc.ensemble.wapeB, 2), cls: 'acc' }])))),
+      span(5, card('forecast.coverage', 'Conformal band covered ' + cv.covered + ' of ' + cv.n + ' held-out days (' + pctAbs(cv.measured, 0) + ')', 'target 90%',
+        barRows([{ label: 'Measured coverage', sub: pctAbs(cv.measured, 1) + ' vs 90% target', value: cv.measured, display: '', cls: 'acc', tick: cv.target }], 1) +
+        '<p class="small muted">Band half-width ±' + (fc.q * 100).toFixed(1) + '% = the 90% quantile of absolute fold-A residuals (split conformal).</p>')),
+      span(7, '<section class="card"><header><h2>Next 14 days — ' + money(U.sum(fc.future.yhat.slice(0, 14))) + ' expected</h2><span class="sub">ensemble · 90% range</span></header><div class="tablewrap"><table><thead><tr><th>Date</th><th>Day</th><th class="num">Forecast</th><th class="num">Low</th><th class="num">High</th></tr></thead><tbody>' +
+        fc.future.dates.slice(0, 14).map((d, i) => '<tr><td>' + esc(d) + '</td><td>' + esc(new Date(U.parseDate(d)).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })) + '</td><td class="num">' + money(fc.future.yhat[i]) + '</td><td class="num">' + money(fc.future.lo[i]) + '</td><td class="num">' + money(fc.future.hi[i]) + '</td></tr>').join('') + '</tbody></table></div></section>'),
+      span(5, '<section class="card"><header><h2>Assumptions behind the forecast</h2></header><ul class="brief">' +
+        (fc.plannedDrivers.length ? '<li>Planned drivers (' + esc(fc.plannedDrivers.join(', ')) + ') are inputs to the regression model. For the next ' + fc.h + ' days they are held at their last-28-day average; change them on the Drivers view to see the what-if effect.</li>' : '<li>No planned drivers in this dataset: the regression model uses calendar effects only.</li>') +
+        (fc.steps.length ? '<li>Structural break' + (fc.steps.length > 1 ? 's' : '') + ' at ' + esc(fc.steps.map((s) => s.date + ' (' + s.source + ')').join(', ')) + ' modelled as a level shift: regression fold-B error ' + pctAbs(fc.intervention.before.reg, 2) + ' → ' + pctAbs(fc.intervention.after.reg, 2) + '.</li>' : '') +
+        '<li>Weights: w ∝ exp(−4·WAPE / best WAPE), learned on fold A, scored on fold B.</li>' +
+        '<li class="tech">Regression on ' + (fc.regression.useLog ? 'log ' : '') + esc(st.config.target) + ': ' + fc.regression.names.length + ' terms, R² ' + fc.regression.r2.toFixed(3) + '.</li>' +
+        '<li>Critic verdict: ' + statusBadge(fc.verdict) + ' ' + esc(fc.verdict.reason) + '</li></ul></section>'),
+    ]);
+    $('view').innerHTML = h;
+    const series = fc.models.map((m) => ({ name: m.name, values: bt.models[m.id], style: 'context', width: 1.25, label: false }));
+    series.push({ name: 'Ensemble', values: bt.ensemble, style: 'accent', width: 2.5, label: 'Ensemble' }, { name: 'Actual', values: bt.actual, style: 'ink', label: 'Actual' });
+    lineChart(q('[data-plot=bt]'), { dates: bt.dates, series, band: { lo: bt.lo, hi: bt.hi }, yFmt: money, height: 300, aria: 'Fold-B backtest' });
+  }
+
+  /* ---------- 4. Anomalies ---------- */
+  function lensText(st, inc) {
+    const m = st.messages.find((x) => x.topic === 'anomaly.explanation' && x.text.indexOf('#' + inc.n + ' ') >= 0);
+    if (m) return m.text.replace(/^Lens → Hawk: /, '');
+    const e = inc.explanation; if (!e) return 'Not explained (below the materiality bar).';
+    return 'Drivers predict ' + pct(e.predicted) + ' vs observed ' + pct(e.observed) + '; type ' + e.kind + ' → ' + e.owner + '.';
+  }
+  function vAnomalies() {
+    const st = S.st, an = st.anomalies, tgt = st.config.target, ev = an.iforest && an.iforest.evaluation, gt = an.evaluation;
+    const mat = an.incidents.filter((i) => i.material).sort((a, b) => (a.verdict.status === 'verified' ? 0 : 1) - (b.verdict.status === 'verified' ? 0 : 1) || Math.abs(b.impact) - Math.abs(a.impact));
+    const ver = mat.filter((i) => i.verdict.status === 'verified');
+    const shown = mat.slice(0, 12);
+    let h = viewHead('Anomalies', an.incidents.length + ' incidents raised');
+    let cards = '<div class="inc-grid">' + shown.map((i, k) => {
+      const e = i.explanation;
+      return '<article class="inc"><div style="display:flex;justify-content:space-between;gap:.5rem;align-items:baseline"><h3>#' + i.n + ' ' + esc(i.label) + '</h3>' + statusBadge(i.verdict) + '</div>' +
+        '<div class="small muted">' + esc(i.startDate + (i.endDate !== i.startDate ? ' → ' + i.endDate : '')) + ' · ' + esc(i.metric) + (e ? ' · ' + esc(e.kind) + ' → ' + esc(e.owner) : '') + '</div>' +
+        '<div class="chart" data-spark="' + k + '" style="min-height:74px;margin:.35rem 0"></div>' +
+        '<div class="small"><b class="num">' + pct(i.rel, 1) + '</b> vs expected · z <b class="num">' + i.z.toFixed(1) + '</b> · impact <b class="num">' + esc(i.at[tgt] ? money(i.at[tgt].impact) : U.fmtNum(i.impact)) + '</b>' + (i.at[tgt] ? ' on ' + esc(tgt) : '') + '</div>' +
+        '<div class="small" style="margin-top:.35rem"><b>Lens:</b> ' + esc(lensText(st, i)) + '</div>' +
+        '<div class="small" style="margin-top:.2rem"><b>Critic:</b> ' + esc(i.verdict.reason) + '</div></article>';
+    }).join('') + '</div>';
+    if (mat.length > shown.length) cards += note('Showing the top ' + shown.length + ' of ' + mat.length + ' material incidents.');
+    const nRest = an.incidents.length - mat.length;
+    if (nRest) cards += note(nRest + ' further incident' + (nRest === 1 ? '' : 's') + ' fell below the materiality bar and ' + (nRest === 1 ? 'was' : 'were') + ' rejected by the Critic without dialogue.');
+    const passRows = an.passes.map((p) => '<tr><td class="num">' + p.pass + '</td><td class="num">' + p.threshold.toFixed(2) + '</td><td class="num">' + p.incidents + '</td><td class="num">' + p.material + '</td><td class="num">' + p.verified + '</td><td class="num">' + pctAbs(p.rejectionRate, 1) + '</td><td class="num">' + (p.nextThreshold !== undefined ? p.nextThreshold.toFixed(2) : '—') + '</td></tr>').join('');
+    const thMsgs = st.messages.filter((m) => /^threshold\./.test(m.topic));
+    const cells = [
+      span(12, card('anomalies.incidents', ver.length + ' verified incidents of ' + an.incidents.length + ' raised — top: ' + (ver[0] ? ver[0].label + ' ' + pct(ver[0].rel, 0) : 'none'), 'sparkline · z · impact · Lens · Critic', cards)),
+      span(6, '<section class="card"><header><h2>Self-correction: threshold ' + an.passes[0].threshold.toFixed(2) + ' → ' + an.threshold.toFixed(2) + ' after the Critic rejected ' + pctAbs(an.passes[0].rejectionRate, 0) + '</h2></header><div class="tablewrap"><table><thead><tr><th class="num">Pass</th><th class="num">z ≥</th><th class="num">Raised</th><th class="num">Material</th><th class="num">Verified</th><th class="num">Rejected</th><th class="num">Next</th></tr></thead><tbody>' + passRows + '</tbody></table></div>' +
+        '<div class="log tech" style="margin-top:.6rem;max-height:260px">' + thMsgs.map(msgHtml).join('') + '</div></section>'),
+    ];
+    if (ev && ev.labelled) {
+      const r = (k, lbl) => [{ label: 'Isolation forest · ' + lbl, value: ev.model[k], display: pctAbs(ev.model[k], 1), cls: 'acc' }, { label: 'Rule · ' + lbl, value: ev.rules[k], display: pctAbs(ev.rules[k], 1), cls: 'ink' }];
+      cells.push(span(6, card('anomalies.iforest', 'Isolation forest: precision ' + pctAbs(ev.model.precision, 0) + ', recall ' + pctAbs(ev.model.recall, 0) + ' vs rule ' + pctAbs(ev.rules.precision, 0) + ' / ' + pctAbs(ev.rules.recall, 0), an.iforest.nFlagged + ' rows flagged · ' + ev.positives + ' labelled positives',
+        barRows(r('precision', 'precision').concat(r('recall', 'recall'), r('f1', 'F1')), 1) + note('Rule baseline: ' + ev.rule + '.'))));
+    } else cells.push(span(6, card('anomalies.iforest', 'Isolation forest flagged ' + an.iforest.nFlagged + ' rows', 'no labels to score against', note('Upload data with a label column named _is_fraud or _anomaly to score precision and recall.'))));
+    const top = an.iforest.top.slice(0, 10);
+    if (top.length) {
+      const cols = visCols(top[0].row);
+      cells.push(span(12, '<section class="card"><header><h2>Top ' + top.length + ' rows by isolation score</h2><span class="sub">PII masked by Guardian</span></header><div class="tablewrap"><table><thead><tr><th class="num">Score</th>' + (ev && ev.labelled ? '<th>Label</th>' : '') + cols.map((c) => '<th>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>' +
+        top.map((t) => '<tr><td class="num">' + t.score.toFixed(3) + '</td>' + (ev && ev.labelled ? '<td>' + (t.label ? '<span class="badge ok">✓ true</span>' : '<span class="badge">false</span>') + '</td>' : '') + cols.map((c) => '<td' + (typeof t.row[c] === 'number' ? ' class="num"' : '') + '>' + esc(t.row[c] === null ? '' : t.row[c]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div></section>'));
+    }
+    if (gt) {
+      cells.push(span(12, card('anomalies.scorecard', 'Ground truth: ' + gt.detected + ' of ' + gt.total + ' injected incidents caught; verified-incident precision ' + pctAbs(gt.precision, 0), 'synthetic data only',
+        '<div class="tablewrap"><table><thead><tr><th>ID</th><th>Injected</th><th>Window</th><th>Caught</th><th>By</th></tr></thead><tbody>' +
+        gt.items.map((g) => '<tr><td>' + esc(g.id) + '</td><td>' + esc(g.label) + '</td><td>' + esc(g.start + (g.end && g.end !== g.start ? ' → ' + g.end : '')) + '</td><td>' + (g.detected ? '<span class="badge ok">✓ yes</span>' : '<span class="badge bad">✕ missed</span>') + '</td><td class="small">' + esc(g.by || '—') + '</td></tr>').join('') + '</tbody></table></div>')));
+    }
+    h += grid(cells);
+    $('view').innerHTML = h;
+    shown.forEach((i, k) => spark(q('[data-spark="' + k + '"]'), i.spark, i.start - i.spark.start, i.end - i.spark.start));
+  }
+
+  /* ---------- 5. Drivers ---------- */
+  function vDrivers() {
+    const st = S.st, dr = st.drivers, md = dr.model, tgt = st.config.target, at = dr.attribution, roi = dr.roi;
+    const ds = md ? md.drivers : [];
+    let h = viewHead('Drivers', md ? 'fixed-effects regression, n = ' + md.n.toLocaleString('en-US') : '');
+    const cells = [];
+    if (ds.length) {
+      const sig = ds.filter((d) => d.p < 0.05);
+      cells.push(span(7, card('drivers.coef', sig.length + ' of ' + ds.length + ' drivers move ' + tgt + ' significantly' + (ds.find((d) => d.name === 'price') ? ' — units elasticity to price ' + ds.find((d) => d.name === 'price').unitsElasticity.toFixed(2) : ''), 'β with 95% CI · R² ' + md.r2.toFixed(3),
+        '<div class="chart" data-plot="coef"></div>' + legend([{ label: 'Significant (p < 0.05)', color: 'var(--accent)', dot: true }, { label: 'Not significant', color: 'var(--context)', dot: true }]), 'tech')));
+      cells.push(span(5, card('drivers.whatif', 'What if drivers change? Next ' + st.forecast.h + ' days of ' + tgt, 'live · model-implied',
+        ds.map((d) => '<div class="slider"><label for="wi-' + esc(d.name) + '">' + esc(d.name) + '</label><input type="range" id="wi-' + esc(d.name) + '" data-drv="' + esc(d.name) + '" min="-30" max="30" step="1" value="0" aria-describedby="wiOut"><output class="num small" id="wo-' + esc(d.name) + '">0%</output></div>').join('') +
+        '<div id="wiOut" class="answer" style="margin:.6rem 0 0" aria-live="polite"></div><button class="btn small" id="wiReset" type="button" style="margin-top:.5rem">Reset</button>', 'analyst-only')));
+    } else cells.push(span(12, '<section class="card"><header><h2>No numeric drivers in this dataset</h2></header>' + note('Lens fitted ' + tgt + ' on fixed effects only (' + (md ? md.dims.join(', ') : 'none') + '); coefficient chart and what-if need at least one driver column, which can be assigned on the Data view.') + '</section>'));
+    let wf = '';
+    if (at) {
+      const top = at.waterfall.slice(0, 6), rest = at.delta - U.sum(top.map((w) => w.delta));
+      const steps = top.map((w) => ({ label: w.value, delta: w.delta }));
+      if (at.byDim[at.primaryDim] && at.byDim[at.primaryDim].length > top.length) steps.push({ label: 'Other', delta: rest });
+      wf = (span(12, card('drivers.waterfall', tgt + ' ' + pct(at.pct) + ' (' + money(at.delta) + ') in the last 28 days vs the prior 28', 'by ' + at.primaryDim + ' · ' + at.currentStart + ' → ' + at.end,
+        '<div class="chart" data-plot="wf"></div>' + (at.mix ? '<p class="small muted">Mix/rate split by ' + esc(at.mix.dim) + ': volume ' + money(at.mix.volume) + ', mix ' + money(at.mix.mix) + ', rate ' + money(at.mix.rate) + '.</p>' : '') +
+        '<details><summary class="small">Top movers across all dimensions</summary><div class="tablewrap"><table><thead><tr><th>Segment</th><th class="num">Prior</th><th class="num">Current</th><th class="num">Δ</th></tr></thead><tbody>' + at.movers.map((mv) => '<tr><td>' + esc(mv.dim + '=' + mv.value) + '</td><td class="num">' + money(mv.prior) + '</td><td class="num">' + money(mv.current) + '</td><td class="num">' + esc(pct(mv.pct)) + '</td></tr>').join('') + '</tbody></table></div></details>')));
+    }
+    if (roi) {
+      const bestG = roi.groups.slice().sort((a, b) => b.roi - a.roi)[0];
+      cells.push(span(6, card('drivers.roi', 'Marginal ROI of ' + roi.driver + ' is highest in ' + roi.groupDim + '=' + bestG.group + ' (' + pct(bestG.roi, 0) + ')', 'per incremental dollar, +10% spend',
+        barRows(roi.groups.map((g) => ({ label: g.group, sub: 'ROI ' + pct(g.roi, 0) + ' · β ' + g.beta.toFixed(3) + (g.ciExcludesZero ? ' (sig.)' : ' (n.s.)'), value: Math.max(0, 1 + g.roi), display: U.fmtMoney(Math.max(0, 1 + g.roi), cur2()) + ' per $1', cls: g === bestG ? 'acc' : '', tick: 1 / roiMax(roi) })), roiMax(roi)) +
+        (roi.recommendation ? '<p class="small">Move 10% of ' + esc(roi.recommendation.from) + "'s budget (" + money(roi.recommendation.moved) + ') to ' + esc(roi.recommendation.to) + ': <b>' + money(roi.recommendation.gain) + '/yr</b>.</p><div class="formula">' + esc(roi.recommendation.formula) + '</div>' : ''))));
+      cells.push(span(6, card('drivers.curve', 'Diminishing returns: each extra dollar of ' + roi.driver + ' returns less', 'annual ' + tgt + ' vs spend multiple', '<div class="chart" data-plot="curve"></div>')));
+    }
+    if (wf) cells.push(wf);
+    h += grid(cells);
+    $('view').innerHTML = h;
+    if (ds.length) {
+      dotCI(q('[data-plot=coef]'), ds.map((d) => ({ label: d.name + (d.log ? ' (log)' : ''), sub: 'β ' + d.beta.toFixed(3) + ' · p ' + fmtP(d.p), est: d.beta, lo: d.ci[0], hi: d.ci[1], sig: d.p < 0.05, tip: d.name + '\nβ ' + d.beta.toFixed(4) + ' (SE ' + d.se.toFixed(4) + ')\n95% CI [' + d.ci[0].toFixed(3) + ', ' + d.ci[1].toFixed(3) + ']\np = ' + fmtP(d.p) + (d.unitsElasticity !== undefined && d.name === 'price' ? '\nunits elasticity ' + d.unitsElasticity.toFixed(3) : '') })));
+      const upd = () => {
+        const ch = {}; qa('[data-drv]').forEach((r) => { const v = Number(r.value) / 100; if (v) ch[r.getAttribute('data-drv')] = v; $('wo-' + r.getAttribute('data-drv')).textContent = (v > 0 ? '+' : '') + r.value + '%'; });
+        const w = A.whatif(st, ch);
+        $('wiOut').innerHTML = Object.keys(ch).length ? '<div><b class="num">' + esc(pct(w.change, 2)) + '</b> → ' + money(w.value) + ' <span class="muted small">(95% ' + money(w.valueLo) + '–' + money(w.valueHi) + ')</span></div><div class="small muted">' + w.parts.map((p) => esc(p.name + ' ' + pct(p.pct, 0) + ' → ' + pct(p.change, 2))).join(' · ') + '</div>' : '<div class="small muted">Move a slider. Base: ' + money(w.base) + ' forecast for the next ' + st.forecast.h + ' days.</div>';
+      };
+      qa('[data-drv]').forEach((r) => r.addEventListener('input', upd));
+      $('wiReset').addEventListener('click', () => { qa('[data-drv]').forEach((r) => { r.value = 0; }); upd(); });
+      upd();
+    }
+    if (at) waterfall(q('[data-plot=wf]'), { start: at.prior, end: at.current, startLabel: 'Prior 28 d', endLabel: 'Last 28 d', steps: (() => { const top = at.waterfall.slice(0, 6), s = top.map((w) => ({ label: w.value, delta: w.delta })); if (at.byDim[at.primaryDim] && at.byDim[at.primaryDim].length > top.length) s.push({ label: 'Other', delta: at.delta - U.sum(top.map((w) => w.delta)) }); return s; })() });
+    if (roi) xyChart(q('[data-plot=curve]'), {
+      series: roi.groups.map((g, k) => ({ name: g.group, xs: g.curve.map((c) => c.mult), ys: g.curve.map((c) => c.revenue), color: SERIES[k % SERIES.length], mark: g.curve.findIndex((c) => Math.abs(c.mult - 1) < 1e-9), g })),
+      xFmt: (v) => Math.round(v * 100) + '%', yFmt: money, xLabel: roi.driver + ' vs today', aria: 'Response curves',
+      tip: (sr, i) => 'spend ' + money(sr.g.curve[i].spend) + '/yr\n' + money(sr.g.curve[i].revenue) + '/yr ' + tgt,
+    });
+  }
+
+  /* ---------- 6. Segments ---------- */
+  function vSegments() {
+    const st = S.st, sg = st.segments, tgt = st.config.target;
+    if (!sg) { $('view').innerHTML = viewHead('Segments') + '<section class="card">' + note('No entity column to segment.') + '</section>'; return; }
+    const big = sg.clusters.slice().sort((a, b) => b.share - a.share)[0];
+    const feats = sg.features;
+    let h = viewHead('Segments', sg.nEntities + ' entities');
+    h += grid([
+      span(7, card('segments.pca', sg.k + ' segments of ' + sg.entity.join(' × ') + ' — "' + big.name + '" holds ' + pctAbs(big.share, 0) + ' of ' + tgt, 'k-means · silhouette ' + sg.silhouette.toFixed(2),
+        '<div class="chart" data-plot="pca"></div>' + legend(sg.clusters.map((c) => ({ label: c.name + ' (' + c.size + ')', color: SERIES[c.id % SERIES.length], dot: true }))))),
+      span(5, '<section class="card"><header><h2>Choosing k by silhouette</h2><span class="sub">higher = better separated</span></header>' +
+        barRows(sg.tries.map((t) => ({ label: 'k = ' + t.k, value: t.silhouette, display: t.silhouette.toFixed(3), cls: t.k === sg.k ? 'acc' : '' })), 1) +
+        '<p class="small">Critic: ' + statusBadge(sg.verdict) + ' ' + esc(sg.verdict.reason) + '</p></section>'),
+      span(12, '<section class="card"><header><h2>Segment profiles</h2><span class="sub">means per segment · raw units</span></header><div class="tablewrap"><table><thead><tr><th>Segment</th><th class="num">Entities</th><th class="num">Share of ' + esc(tgt) + '</th>' + feats.map((f) => '<th class="num">' + esc(f) + '</th>').join('') + '<th>Examples</th></tr></thead><tbody>' +
+        sg.clusters.map((c) => '<tr><td><span class="legend" style="margin:0"><span class="dot" style="--c:' + SERIES[c.id % SERIES.length] + '">' + esc(c.name) + '</span></span></td><td class="num">' + c.size + '</td><td class="num">' + pctAbs(c.share, 1) + '</td>' + feats.map((f) => '<td class="num">' + esc(fmtFeat(f, c.profile[f])) + '</td>').join('') + '<td class="small">' + esc(c.members.slice(0, 4).join(', ')) + (c.members.length > 4 ? '…' : '') + '</td></tr>').join('') + '</tbody></table></div>' +
+        note('Features are standardized before clustering; the table shows them back in their original units. PCA explains ' + pctAbs(sg.pca.explained[0] + sg.pca.explained[1], 0) + ' of the variance in two dimensions.') + '</section>'),
+    ]);
+    $('view').innerHTML = h;
+    const pts = sg.points.map((p) => ({ x: p.x, y: p.y, c: p.cluster, tip: p.key + '\n' + sg.clusters[p.cluster].name }));
+    const labels = sg.clusters.map((c) => { const ps = sg.points.filter((p) => p.cluster === c.id); return { x: U.mean(ps.map((p) => p.x)), y: Math.max(...ps.map((p) => p.y)), text: c.name }; });
+    scatter(q('[data-plot=pca]'), { points: pts, labels, xLabel: 'PC1 ' + pctAbs(sg.pca.explained[0], 0), yLabel: 'PC2 ' + pctAbs(sg.pca.explained[1], 0), aria: 'PCA scatter of segments' });
+  }
+  function fmtFeat(f, v) {
+    if (v === undefined || v === null) return '—';
+    if (/growth|volatility|margin|rate/.test(f)) return pct(v, 1).replace('+', /growth/.test(f) ? '+' : '');
+    if (/total|value/.test(f)) return money(v);
+    return U.fmtNum(v);
+  }
+
+  /* ---------- 7. Learning ---------- */
+  function vLearning() {
+    const st = S.st, ln = st.learning;
+    if (!ln) { $('view').innerHTML = viewHead('Learning') + '<section class="card">' + note('Not enough history to replay a stream.') + '</section>'; return; }
+    const s = ln.summary, steps = ln.steps, dates = steps.map((x) => x.date);
+    const alarmIdx = ln.alarms.map((a) => dates.indexOf(a.date)).filter((i) => i >= 0);
+    const events = steps.flatMap((x) => x.events.map((e) => ({ date: x.date, text: e })));
+    let h = viewHead('Learning', s.days + ' days replayed');
+    h += '<div class="kpis">' +
+      kpi('Adaptive error', pctAbs(s.adaptiveWape, 2), 'WAPE over ' + s.days + ' streamed days') +
+      kpi('Static error', pctAbs(s.staticWape, 2), 'same models, never updated') +
+      kpi('Improvement', pctAbs(s.improvement, 0), s.improvement > 0 ? 'lower error from learning' : 'no gain this run') +
+      kpi('Drift alarms', String(s.alarms), s.firstAlarm ? 'first on ' + s.firstAlarm : 'none fired') + '</div>';
+    h += grid([
+      span(12, card('learning.error', 'Adaptive pipeline error ' + pctAbs(s.adaptiveWape, 2) + ' vs ' + pctAbs(s.staticWape, 2) + ' static — ' + s.alarms + ' drift alarm' + (s.alarms === 1 ? '' : 's') + ' triggered retraining', 'rolling 14-day WAPE',
+        '<div class="chart" data-plot="err"></div>' + legend([{ label: 'Adaptive', color: 'var(--accent)' }, { label: 'Static', color: 'var(--ink)' }, { label: 'Drift alarm', color: 'var(--ink)' }]))),
+      span(7, card('learning.weights', 'Ensemble weights shift as the stream evolves', 'fixed-share Hedge', '<div class="chart" data-plot="w"></div>')),
+      span(5, card('learning.trust', "Oracle's trust ended at " + pctAbs(s.oracleTrust, 0), 'Beta posterior · 90% band', '<div class="chart" data-plot="trust"></div>')),
+      span(12, '<section class="card"><header><h2>Events</h2><span class="sub">' + events.length + ' retraining events</span></header>' +
+        (events.length ? '<div class="tablewrap"><table><thead><tr><th>Date</th><th>Event</th></tr></thead><tbody>' + events.map((e) => '<tr><td>' + esc(e.date) + '</td><td>' + esc(e.text) + '</td></tr>').join('') + '</tbody></table></div>' : note('No drift detected.')) +
+        note('Summary: over ' + s.days + ' days starting ' + s.start + ', online re-weighting plus drift-triggered retraining cut the error from ' + pctAbs(s.staticWape, 2) + ' to ' + pctAbs(s.adaptiveWape, 2) + (s.afterDriftAdaptive !== null ? '; after the first alarm ' + pctAbs(s.afterDriftAdaptive, 2) + ' vs ' + pctAbs(s.afterDriftStatic, 2) : '') + '.') + '</section>'),
+    ]);
+    $('view').innerHTML = h;
+    lineChart(q('[data-plot=err]'), { dates, series: [{ name: 'Static', values: steps.map((x) => x.rollS), style: 'ink', label: 'Static' }, { name: 'Adaptive', values: steps.map((x) => x.rollA), style: 'accent', width: 2.5, label: 'Adaptive' }], vlines: alarmIdx.map((i) => ({ i, label: '' })), yFmt: (v) => pctAbs(v, 1), tipFmt: (v) => pctAbs(v, 2), zero: true, height: 260, aria: 'Rolling error' });
+    stacked(q('[data-plot=w]'), { dates, layers: ln.models.map((m, k) => ({ name: m.name, values: steps.map((x) => x.weights[k]) })), vlines: alarmIdx, aria: 'Ensemble weights over time' });
+    lineChart(q('[data-plot=trust]'), { dates, series: [{ name: 'Trust', values: steps.map((x) => x.trust.mean), style: 'ink', label: 'Mean' }], band: { lo: steps.map((x) => x.trust.lo), hi: steps.map((x) => x.trust.hi) }, yFmt: (v) => pctAbs(v, 0), yMin: 0, yMax: 1, height: 240, aria: 'Oracle trust over time' });
+  }
+  const kpi = (lbl, val, n) => '<div class="kpi"><div class="lbl">' + esc(lbl) + '</div><div class="val num">' + esc(val) + '</div><div class="note">' + esc(n) + '</div></div>';
+
+  /* ---------- 8. Data & config ---------- */
+  const MAX_BYTES = 60 * 1024 * 1024;
+  function vData() {
+    const st = S.st;
+    let h = st ? viewHead('Data & config') : '<h1>Data &amp; config</h1>';
+    const dsCard = (key, title, desc) => '<div class="agent"><h3>' + esc(title) + '</h3><div class="small muted">' + esc(desc) + '</div><button class="btn small" type="button" data-load="' + key + '" style="margin-top:.5rem"' + (S.key === key && st ? ' aria-pressed="true"' : '') + '>' + (S.key === key && st ? 'Loaded ✓' : 'Load') + '</button></div>';
+    const cells = [
+      span(12, '<section class="card"><header><h2>Datasets</h2><span class="sub">everything stays in this browser tab</span></header><div class="agents">' +
+        dsCard('retail', 'Retail demo (synthetic)', '540 days × 8 stores × 5 categories; 5 injected incidents with ground truth.') +
+        dsCard('bank', 'Bank demo (synthetic)', 'Card transactions for 1,500 accounts; 3 fraud patterns plus labelled rows.') +
+        (S.upload ? dsCard('upload', S.upload.name, S.upload.rows.length.toLocaleString('en-US') + ' rows · ' + Object.keys(S.upload.rows[0] || {}).length + ' columns') : '') +
+        '</div><div class="drop" id="drop" style="margin-top:1rem"><p style="margin:.2rem 0">Drop a CSV here, or</p><label class="btn" style="display:inline-flex;align-items:center">Choose file<input id="file" type="file" accept=".csv,text/csv" class="sr-only"></label><p class="small muted" id="upMsg">Parsed locally; no upload. Needs a date column and a numeric target. Max 60 MB.</p></div></section>'),
+    ];
+    if (st) {
+      const sc = st.schema, cfg = st.config, cols = sc.columns.filter((c) => !c.hidden);
+      const usable = cols.filter((c) => !c.pii);
+      const opt = (list, sel) => list.map((c) => '<option' + (c.name === sel ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+      const chk = (grp, list, sel) => '<div class="checks">' + list.map((c) => '<label><input type="checkbox" data-grp="' + grp + '" value="' + esc(c.name) + '"' + (sel.includes(c.name) ? ' checked' : '') + '>' + esc(c.name) + '</label>').join('') + '</div>';
+      const numC = usable.filter((c) => c.type === 'numeric'), catC = usable.filter((c) => c.type === 'categorical');
+      cells.push(span(7, '<section class="card analyst-only"><header><h2>Column roles</h2><span class="sub">' + (sc.template ? 'template: ' + esc(sc.template) : 'inferred') + '</span></header><form id="roleForm">' +
+        '<div class="form-grid"><label>Time column<select id="rTime">' + opt(cols.filter((c) => c.type === 'date'), cfg.time) + '</select></label><label>Target (what to forecast)<select id="rTarget">' + opt(numC, cfg.target) + '</select></label>' +
+        '<label>Segment by (ROI group)<select id="rGroup"><option value="">none</option>' + opt(catC, cfg.group) + '</select></label></div>' +
+        '<h3 style="margin-top:.8rem">Dimensions</h3>' + chk('dims', catC, cfg.dims) +
+        '<h3 style="margin-top:.6rem">Drivers</h3>' + chk('drivers', numC, cfg.drivers) +
+        '<h3 style="margin-top:.6rem">Extra metrics</h3>' + chk('metrics', numC, cfg.metrics) +
+        '<button class="btn primary" type="submit" style="margin-top:.6rem">Apply and re-run</button> <span class="small muted" id="roleMsg"></span></form></section>'));
+      cells.push(span(5, card('data.quality', 'Quality score ' + st.quality.score + '/100 — ' + st.quality.duplicates + ' duplicates removed, ' + U.sum(Object.values(st.quality.imputed).map((x) => x.count)) + ' blanks imputed', 'Sentinel', qualityBody(st))));
+      cells.push(span(12, '<section class="card"><header><h2>Schema</h2><span class="sub">' + cols.length + ' columns · ' + st.pii.columns.length + ' PII masked</span></header><div class="tablewrap"><table><thead><tr><th>Column</th><th>Type</th><th>Role</th><th>PII</th><th class="num">Missing</th><th class="num">Distinct</th></tr></thead><tbody>' +
+        cols.map((c) => '<tr><td class="mono">' + esc(c.name) + '</td><td>' + esc(c.type) + '</td><td>' + esc(c.role) + '</td><td>' + (c.pii ? '<span class="badge warn">! ' + esc(c.piiReason) + '</span>' : '—') + '</td><td class="num">' + pctAbs(c.missingPct, 1) + '</td><td class="num">' + (c.unique !== undefined ? c.unique.toLocaleString('en-US') : '—') + '</td></tr>').join('') + '</tbody></table></div>' +
+        (sc.columns.some((c) => c.hidden) ? note(sc.columns.filter((c) => c.hidden).length + ' ground-truth column(s) starting with "_" are hidden from every agent and used only for scoring.') : '') + '</section>'));
+      const as = cfg.assumptions, LBL = { safetyStockDays: 'Safety stock (days)', carryingCost: 'Carrying cost (/yr)', analystHours: 'Analyst hours per investigation', analystCost: 'Analyst cost ($/h)', cyclesPerYear: 'Investigation cycles per year', segmentUplift: 'Segment uplift', fraudLoss: 'Fraud loss rate' };
+      cells.push(span(12, '<section class="card"><header><h2>Assumptions — total value identified <span id="asTotal" class="num">' + money(st.impact.total) + '</span></h2><span class="sub">re-runs the Strategist instantly</span></header><form id="asForm" class="form-grid">' +
+        Object.keys(as).map((k) => '<label>' + esc(LBL[k] || k) + '<input type="number" step="any" min="0" data-as="' + esc(k) + '" value="' + esc(as[k]) + '"></label>').join('') + '</form><div id="asActions" style="margin-top:.8rem">' + actionsCard(5) + '</div></section>'));
+    }
+    $('view').innerHTML = h + grid(cells);
+    bindData();
+  }
+  function qualityBody(st) {
+    const qy = st.quality, n = qy.rowsIn || 1, miss = U.sum(Object.values(qy.missing));
+    const rows = [
+      { label: 'Exact duplicates', sub: qy.duplicates ? 'removed' : 'none', value: qy.duplicates / n, display: qy.duplicates.toLocaleString('en-US') },
+      { label: 'Blank cells', sub: Object.entries(qy.imputed).map(([k, v]) => k + ' → median ' + U.fmtNum(v.value)).join('; ') || 'none', value: miss / n, display: miss.toLocaleString('en-US') },
+      { label: 'Invalid time / target', sub: qy.badTime + qy.badTarget ? 'dropped' : 'none', value: (qy.badTime + qy.badTarget) / n, display: String(qy.badTime + qy.badTarget) },
+      { label: 'Outliers (>5 MAD)', sub: 'kept, flagged for Hawk', value: U.sum(Object.values(qy.outliers)) / n, display: String(U.sum(Object.values(qy.outliers))) },
+    ];
+    return barRows(rows.map((r) => Object.assign(r, { display: r.display + ' · ' + pctAbs(r.value, 2) })), Math.max(0.01, ...rows.map((r) => r.value))) + note(qy.rowsIn.toLocaleString('en-US') + ' rows in → ' + qy.rowsOut.toLocaleString('en-US') + ' rows out.');
+  }
+  function loadText(text, name) {
+    try {
+      const ds = A.datasetFromCSV(text, name);
+      if (!ds.rows.length) throw new Error('no rows found');
+      if (!ds.config.time || !ds.config.target) throw new Error('need a date column (YYYY-MM-DD) and a numeric column');
+      S.upload = ds; S.key = 'upload'; S.assumptions = {};
+      $('dataset').value = 'upload';
+      X.runMesh(ds);
+    } catch (e) { const m = $('upMsg'); if (m) { m.textContent = 'Could not read this file: ' + e.message; m.className = 'small status-bad'; } }
+  }
+  function readFile(f) {
+    if (!f) return;
+    const m = $('upMsg');
+    if (f.size > MAX_BYTES) { m.textContent = 'File is larger than 60 MB.'; m.className = 'small status-bad'; return; }
+    m.textContent = 'Reading ' + f.name + '…'; m.className = 'small muted';
+    const rd = new FileReader();
+    rd.onload = () => loadText(String(rd.result), f.name.replace(/\.csv$/i, ''));
+    rd.onerror = () => { m.textContent = 'Could not read the file.'; m.className = 'small status-bad'; };
+    rd.readAsText(f);
+  }
+  function bindData() {
+    qa('[data-load]').forEach((b) => b.addEventListener('click', () => {
+      const k = b.getAttribute('data-load'); S.key = k; S.assumptions = {}; $('dataset').value = k; X.runMesh(X.datasetFor(k));
+    }));
+    const drop = $('drop');
+    ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+    drop.addEventListener('drop', (e) => readFile(e.dataTransfer && e.dataTransfer.files[0]));
+    $('file').addEventListener('change', (e) => readFile(e.target.files[0]));
+    const rf = $('roleForm');
+    if (rf) rf.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const cfg = U.clone(S.ds.config || S.st.config), get = (g) => qa('[data-grp="' + g + '"]:checked').map((c) => c.value);
+      cfg.time = $('rTime').value; cfg.target = $('rTarget').value; cfg.group = $('rGroup').value || null;
+      cfg.dims = get('dims'); cfg.drivers = get('drivers').filter((d) => d !== cfg.target);
+      cfg.metrics = [cfg.target].concat(get('metrics').filter((m) => m !== cfg.target && !cfg.drivers.includes(m)));
+      if (cfg.metrics.length === 1) cfg.metrics.push('__count');
+      cfg.entity = cfg.entity.filter((x) => cfg.dims.includes(x)); if (!cfg.entity.length && cfg.dims.length) cfg.entity = [cfg.dims[cfg.dims.length - 1]];
+      if (cfg.pairs && !cfg.pairs.every((p) => cfg.dims.includes(p))) cfg.pairs = null;
+      if (cfg.group && !cfg.dims.includes(cfg.group)) cfg.dims.push(cfg.group);
+      if (!cfg.dims.length) { $('roleMsg').textContent = 'Pick at least one dimension.'; return; }
+      X.runMesh(Object.assign({}, S.ds, { config: cfg }));
+    });
+    const af = $('asForm');
+    if (af) af.addEventListener('input', () => {
+      const vals = {}; let ok = true;
+      qa('[data-as]').forEach((i) => { const v = Number(i.value); if (i.value === '' || !isFinite(v) || v < 0) ok = false; else vals[i.getAttribute('data-as')] = v; });
+      if (!ok) return;
+      S.assumptions = vals; S.st = A.reprice(S.st, vals);
+      $('asTotal').textContent = money(S.st.impact.total);
+      $('asActions').innerHTML = actionsCard(5);
+    });
+  }
+
+  /* ---------- 9. Security & audit ---------- */
+  function vSecurity() {
+    const st = S.st;
+    if (S.tamperedFor !== st.audit) S.tampered = null;
+    const log = S.tampered || st.audit;
+    let h = viewHead('Security & audit', st.audit.length + ' audit entries');
+    h += grid([
+      span(12, '<section class="card"><header><h2>Hash-chained audit log — each entry stores SHA-256(prev | i | time | actor | action | detail)</h2></header>' +
+        '<div class="filters"><button class="btn primary" id="verifyBtn" type="button">Verify chain</button><button class="btn" id="tamperBtn" type="button">' + (S.tampered ? 'Restore original' : 'Tamper demo') + '</button><span id="verifyOut" class="small" role="status" aria-live="polite"></span></div>' +
+        '<div class="tablewrap" style="max-height:520px;overflow:auto"><table><thead><tr><th class="num">#</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th><th>Prev</th><th>Hash</th></tr></thead><tbody id="auditBody">' +
+        log.map((e) => '<tr data-i="' + e.i + '"><td class="num">' + e.i + '</td><td class="small">' + esc(e.ts.replace('T', ' ').slice(0, 19)) + '</td><td>' + esc(e.actor) + '</td><td class="mono">' + esc(e.action) + '</td><td class="small">' + esc(e.detail) + '</td><td class="mono">' + esc(e.prev.slice(0, 8)) + '</td><td class="mono">' + esc(e.hash.slice(0, 8)) + '</td></tr>').join('') + '</tbody></table></div></section>'),
+      span(6, '<section class="card"><header><h2>Roles</h2></header><ul class="brief"><li><b>Analyst</b> sees everything: coefficients, logs, the what-if and role mapping.</li><li><b>Executive</b> sees the headline, KPIs, brief and ranked actions; technical panels (coefficients, message logs) are hidden.</li><li><b>Auditor</b> sees the audit chain, every Critic verdict and masked data; editing controls are hidden.</li><li>PII is masked for every role: only Guardian sees raw values, and it replaces them before any other agent runs.</li></ul></section>'),
+      span(6, '<section class="card"><header><h2>Privacy</h2></header><ul class="brief"><li>All processing happens in this browser tab. The page makes no network requests: its Content-Security-Policy sets <span class="mono">connect-src \'none\'</span>.</li><li>Uploaded CSV values are treated as text and escaped before display.</li>' +
+        (st.pii.columns.length ? '<li>Masked this run: ' + st.pii.columns.map((c) => '<span class="mono">' + esc(c.column) + '</span> (' + esc(c.reason) + ', e.g. ' + esc(c.example) + ')').join(', ') + ' across ' + st.pii.maskedRows.toLocaleString('en-US') + ' rows, with FNV-1a tokens.</li>' : '<li>No PII columns detected in this dataset.</li>') +
+        '</ul></section>'),
+      span(12, '<section class="card"><header><h2>Critic verdicts — ' + st.verdicts.filter((v) => v.status === 'verified').length + ' verified, ' + st.verdicts.filter((v) => v.status === 'rejected').length + ' rejected</h2><span class="sub">material findings</span></header><div class="tablewrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>Finding</th><th>Agent</th><th>Status</th><th>Reason</th></tr></thead><tbody>' +
+        st.verdicts.filter((v) => v.type !== 'anomaly' || !/^Immaterial/.test(v.reason)).map((v) => '<tr class="' + (v.status === 'rejected' ? 'rej' : '') + '"><td>' + esc(v.title) + '</td><td>' + esc(agentName(v.agent)) + '</td><td>' + statusBadge(v) + '</td><td class="small">' + esc(v.reason) + '</td></tr>').join('') + '</tbody></table></div></section>'),
+    ]);
+    $('view').innerHTML = h;
+    $('verifyBtn').addEventListener('click', () => {
+      const bad = A.verifyAudit(S.tampered || st.audit), out = $('verifyOut');
+      qa('#auditBody tr').forEach((r) => { r.style.background = ''; });
+      if (bad < 0) { out.textContent = '✓ Chain intact: all ' + st.audit.length + ' hashes and back-links verify.'; out.className = 'small status-ok'; }
+      else {
+        out.textContent = '✕ Verification failed at entry #' + bad + ': its stored hash no longer matches its content.'; out.className = 'small status-bad';
+        const r = q('#auditBody tr[data-i="' + bad + '"]'); if (r) { r.style.background = 'var(--accent-soft)'; r.scrollIntoView({ block: 'nearest' }); }
+      }
+    });
+    $('tamperBtn').addEventListener('click', () => {
+      if (S.tampered) S.tampered = null;
+      else {
+        S.tampered = st.audit.map((e) => Object.assign({}, e)); S.tamperedFor = st.audit;
+        const k = Math.floor(S.tampered.length / 2);
+        S.tampered[k].detail = S.tampered[k].detail.replace(/\d/, (d) => String((+d + 1) % 10)) + (/\d/.test(S.tampered[k].detail) ? '' : ' (edited)');
+      }
+      vSecurity();
+      if (S.tampered) { const out = $('verifyOut'); out.textContent = 'Entry #' + Math.floor(S.tampered.length / 2) + ' was edited in memory (one digit changed). Press Verify chain.'; out.className = 'small status-warn'; }
+    });
+  }
+
+  /* ---------- 10. Skills & blueprint ---------- */
+  const SKILLS = [
+    ['Technical tools', [['SQL (DuckDB) cross-checks of daily totals, movers, duplicates', 'data'], ['Python validator vs statsmodels / scikit-learn', 'forecast'], ['Static web app, SVG charts, no build step', 'overview']]],
+    ['Programming & statistics', [['OLS / WLS from normal equations with t-tests', 'drivers'], ['Robust z-scores, Welch t-tests, Page-Hinkley', 'anomalies'], ['SHA-256 hash chain written from scratch', 'security']]],
+    ['Advanced statistical modeling', [['Holt-Winters, regression and ensemble forecasts with conformal bands', 'forecast'], ['Isolation forest; k-means + PCA segmentation', 'segments'], ['Fixed-share Hedge online learning with drift retraining', 'learning']]],
+    ['Analytical thinking', [['Critic agent rejects immaterial or unexplained findings', 'anomalies'], ['Leakage screen; honest two-fold backtest', 'forecast'], ['Structural breaks modelled as interventions', 'overview']]],
+    ['Business acumen', [['Ranked actions with $ impact and editable assumptions', 'data'], ['Marketing ROI and budget reallocation', 'drivers'], ['Mix / rate attribution waterfall', 'drivers']]],
+    ['Communication', [['Generated headline and executive brief', 'overview'], ['Every chart explains what, how to read, so what', 'forecast'], ['Ask AXIOM natural-language answers', 'overview']]],
+  ];
+  function vSkills() {
+    let h = viewHead('Skills & blueprint');
+    h += grid([
+      span(12, '<section class="card"><header><h2>Competency matrix</h2><span class="sub">each feature links to where it runs</span></header><div class="tablewrap"><table class="matrix"><thead><tr><th>Competency</th><th>Demonstrated by</th></tr></thead><tbody>' +
+        SKILLS.map(([c, fs]) => '<tr><td>' + esc(c) + '</td><td><ul style="margin:0;padding-left:1.1rem">' + fs.map(([f, v]) => '<li>' + esc(f) + ' — <a href="#' + v + '">' + esc(LABELS[v]) + '</a></li>').join('') + '</ul></td></tr>').join('') + '</tbody></table></div></section>'),
+      span(12, '<section class="card"><header><h2>Production blueprint</h2><span class="sub">how this demo maps to a deployed system</span></header><div class="chart" data-plot="arch"></div>' +
+        '<ul class="brief small"><li><b>Streaming ingest:</b> Kafka / Kinesis topics replace the CSV loader; Guardian masks PII at the edge.</li><li><b>Feature store:</b> daily aggregates and driver features (Feast or warehouse tables) feed every agent consistently.</li><li><b>Agent runtime:</b> the same pub/sub contract as the in-browser bus, with agents as workers and the Conductor as an orchestrator (e.g. Temporal).</li><li><b>LLM narrator:</b> <span class="mono">agents.narrator.llm</span> is the extension point; the rule-based Narrator stays as the grounded fallback and the Critic checks every number it writes.</li><li><b>BI / alerts:</b> verified findings push to dashboards, Slack and ticketing; the audit chain is persisted append-only.</li></ul></section>'),
+    ]);
+    $('view').innerHTML = h;
+    arch(q('[data-plot=arch]'));
+  }
+  function arch(el) {
+    const stages = [['Streaming ingest', 'events · CSV · CDC'], ['Feature store', 'daily aggregates'], ['Agent runtime', '11 agents + Conductor'], ['LLM narrator', 'grounded, Critic-checked'], ['BI / alerts', 'dashboards · tickets']];
+    mount(el, (el, W) => {
+      const vert = W < 720, n = stages.length;
+      const bw = vert ? Math.min(300, W - 20) : (W - 16 * (n - 1)) / n, bh = 64, gap = vert ? 26 : 16;
+      const H = vert ? n * bh + (n - 1) * gap + 8 : bh + 40;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="Production architecture">';
+      stages.forEach(([t, sub], i) => {
+        const x = vert ? (W - bw) / 2 : i * (bw + gap), y = vert ? i * (bh + gap) + 4 : 20, hub = i === 2;
+        s += '<rect x="' + x.toFixed(1) + '" y="' + y + '" width="' + bw.toFixed(1) + '" height="' + bh + '" rx="12" style="fill:' + (hub ? 'var(--ink)' : 'var(--panel-2)') + ';stroke:' + (hub ? 'var(--ink)' : 'var(--line)') + '"/>';
+        s += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (y + 28) + '" text-anchor="middle" class="lbl-strong"' + (hub ? ' style="fill:var(--ground)"' : '') + '>' + esc(t) + '</text>';
+        s += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (y + 47) + '" text-anchor="middle"' + (hub ? ' style="fill:var(--ground)"' : '') + '>' + esc(sub) + '</text>';
+        if (i < n - 1) s += vert ? '<path d="M' + (W / 2) + ',' + (y + bh + 3) + 'v' + (gap - 8) + 'm-5,-6l5,6l5,-6" style="stroke:var(--accent);stroke-width:2;fill:none"/>' : '<path d="M' + (x + bw + 2).toFixed(1) + ',' + (y + bh / 2) + 'h' + (gap - 4) + 'm-6,-5l6,5l-6,5" style="stroke:var(--accent);stroke-width:2;fill:none"/>';
+      });
+      el.innerHTML = s + '</svg>';
+    });
+  }
+
+  Object.assign(VIEWS, { mesh: vMesh, forecast: vForecast, anomalies: vAnomalies, drivers: vDrivers, segments: vSegments, learning: vLearning, data: vData, security: vSecurity, skills: vSkills });
+  X.extra = { spark, dotCI, xyChart, waterfall, scatter, stacked };
+  if (S.st) X.render();
 })();

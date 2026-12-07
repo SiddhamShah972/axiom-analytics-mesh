@@ -1878,7 +1878,8 @@
         'Pink marker = measured coverage; ink tick = 90% target.',
         (fc.coverage.measured * 100).toFixed(0) + '% coverage (' + fc.coverage.covered + '/' + fc.coverage.n + ' days) with a ±' + (fc.q * 100).toFixed(1) + '% band — ' + (Math.abs(fc.coverage.measured - 0.9) <= 0.15 ? 'well calibrated' : 'treat the band with care') + '.');
     }
-    const nAg = state.messages.length;
+    // count the Narrator's own brief.ready message, posted right after this runs
+    const nAg = state.messages.length + (state.messages.some((m) => m.topic === 'brief.ready') ? 0 : 1);
     const busiest = state.agents.slice().sort((a, b) => b.sent - a.sent)[0];
     e('overview.mesh', 'The 11 specialist agents plus the Conductor and the ' + nAg + ' messages they exchanged on this run.', 'Nodes = agents; edge width = messages between them; pink = the Critic.', busiest.name + ' was busiest (' + busiest.sent + ' messages); the Critic issued ' + state.verdicts.length + ' verdicts.');
     e('mesh.graph', 'Who talked to whom: every message on the bus, replayable step by step.', 'Conductor in the centre, agents on the ring; edge width = message count; a pulse travels along the edge as each message is replayed.', state.verdicts.filter((v) => v.status === 'verified').length + ' findings verified and ' + state.verdicts.filter((v) => v.status === 'rejected').length + ' rejected; every number in the log is computed from the data.');
@@ -1892,7 +1893,7 @@
         ev && ev.labelled ? 'Model precision ' + (ev.model.precision * 100).toFixed(1) + '% / recall ' + (ev.model.recall * 100).toFixed(1) + '% vs rules ' + (ev.rules.precision * 100).toFixed(1) + '% / ' + (ev.rules.recall * 100).toFixed(1) + '%.' : an.iforest.nFlagged + ' rows flagged; no labels available to score them.');
       const gt = an.evaluation;
       e('anomalies.scorecard', 'Ground-truth scorecard: each injected incident in the synthetic data and whether the mesh caught it.',
-        'Rows = injected incidents; pink tick = detected by a verified finding (or removed by Sentinel for duplicates).',
+        'Rows = injected incidents; ✓ yes = caught by a verified finding (or removed by Sentinel for duplicates); ✕ = missed.',
         gt ? 'Recall ' + gt.detected + '/' + gt.total + ' injected incidents; precision of verified incidents ' + (gt.precision * 100).toFixed(0) + '%.' : 'No ground truth for this dataset.');
     }
     if (dr && dr.model) {
@@ -1909,7 +1910,7 @@
       if (dr.roi) {
         const r = dr.roi;
         e('drivers.roi', 'Marginal ROI of ' + r.driver + ' by ' + r.groupDim + ': incremental ' + tgt + ' from +10% spend (β·ln 1.1·revenue) per incremental dollar, minus 1.',
-          'Bar = ROI (pink = best); grey label = elasticity β with its significance.',
+          'Bar = incremental revenue per extra $1 of spend ($1 = break-even; pink = best); grey label = ROI and elasticity β with its significance.',
           r.recommendation ? 'Moving 10% of ' + r.recommendation.from + "'s budget to " + r.recommendation.to + ' adds ' + $(r.recommendation.gain) + '/yr.' : 'Only one group could be fitted.');
         e('drivers.curve', 'Response curve: annual ' + tgt + ' as ' + r.driver + ' scales from 50% to 150% of today, per ' + r.groupDim + '.',
           'Each line = a group; curvature = diminishing returns (revenue ∝ spend^β, β < 1); dot = today.',

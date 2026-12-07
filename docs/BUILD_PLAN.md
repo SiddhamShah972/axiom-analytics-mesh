@@ -50,10 +50,10 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Overview view.
 
 ## M8 — Remaining views
-- [ ] Agent mesh (with replay animation, disabled under `prefers-reduced-motion`).
-- [ ] Forecast, Anomalies, Drivers (live what-if), Segments, Learning.
-- [ ] Data & config (upload, mapping, assumptions editor), Security & audit (verify + tamper demo), Skills & blueprint.
-- [ ] Escape all data-derived text. No console errors at 400/720/1280 px, light/dark.
+- [x] Agent mesh (with replay animation, disabled under `prefers-reduced-motion`).
+- [x] Forecast, Anomalies, Drivers (live what-if), Segments, Learning.
+- [x] Data & config (upload, mapping, assumptions editor), Security & audit (verify + tamper demo), Skills & blueprint.
+- [x] Escape all data-derived text. No console errors at 400/720/1280 px, light/dark.
 
 ## M9 — Validation layer (§9)
 - [ ] `scripts/export-data.js` also writes `data/engine_results.json`.
