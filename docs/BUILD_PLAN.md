@@ -3,9 +3,9 @@
 Work top to bottom. Each milestone ends with: tests green → commit → tick the box. Section references (§) point to `docs/SPEC.md`.
 
 ## M0 — Scaffold
-- [ ] `package.json` (`"test": "node --test tests/"`, no dependencies), `.gitignore`, folders per README.
-- [ ] `app/engine.js` UMD skeleton exporting `AXIOM`; `app/index.html` shell loading `engine.js` then `ui.js`.
-- [ ] `tests/smoke.js` placeholder.
+- [x] `package.json` (`"test": "node --test tests/"`, no dependencies), `.gitignore`, folders per README.
+- [x] `app/engine.js` UMD skeleton exporting `AXIOM`; `app/index.html` shell loading `engine.js` then `ui.js`.
+- [x] `tests/smoke.js` placeholder.
 
 ## M1 — Utilities & data (§2)
 - [ ] `U`: RNG, randn, stats helpers, UTC dates, normCdf/pval, SHA-256, FNV-1a.

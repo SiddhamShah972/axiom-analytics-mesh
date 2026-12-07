@@ -1,0 +1,12 @@
+{
+  "name": "axiom-analytics-mesh",
+  "version": "1.0.0",
+  "description": "AXIOM — Autonomous Analytics Mesh: 11 specialist agents plus a Conductor that turn business data into verified, dollar-valued decisions.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.js\"",
+    "smoke": "node tests/smoke.js",
+    "export": "node scripts/export-data.js"
+  }
+}
