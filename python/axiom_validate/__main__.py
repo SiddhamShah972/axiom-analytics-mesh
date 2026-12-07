@@ -347,6 +347,62 @@ def check_sql(key: str, R: dict, raw: pd.DataFrame) -> None:
           "totals and shares by every dimension")
 
 
+# ---------------------------------------------------------------- KPI driver tree (SPEC §12.2)
+def lmdi(chain: list, a0: dict, a1: dict) -> dict:
+    """LMDI-I leaf effects (Ang 2004) written from the paper; missing or non-positive cells go to the first leaf."""
+    def fx(a):
+        return {"E": a["e"], "RE": a["r"] / a["e"] if a["e"] else 0, "R": a["r"], "UR": a["u"] / a["r"] if a["r"] else 0,
+                "P": a["t"] / a["u"] if a["u"] else 0, "TR": a["t"] / a["r"] if a["r"] else 0}
+    x0, x1 = fx(a0), fx(a1)
+    if not (a0["t"] > 0 and a1["t"] > 0 and all(x0[k] > 0 and x1[k] > 0 for k in chain)):
+        return {k: (a1["t"] - a0["t"] if i == 0 else 0.0) for i, k in enumerate(chain)}
+    L = a0["t"] if abs(a1["t"] - a0["t"]) < 1e-12 * max(abs(a0["t"]), 1) else (a1["t"] - a0["t"]) / (np.log(a1["t"]) - np.log(a0["t"]))
+    return {k: L * np.log(x1[k] / x0[k]) for k in chain}
+
+
+def check_tree(key: str, R: dict, raw: pd.DataFrame) -> None:
+    tr = R.get("tree")
+    if not tr:
+        return
+    Q, cfg = sql_queries(), R["config"]
+    con = duckdb.connect()
+    kw = {"csv": str(DATA / f"{key}.csv").replace("'", "''"), "cols": ", ".join(q_ident(c) for c in raw.columns if not c.startswith("_")),
+          "time": q_ident(cfg["time"]), "target": q_ident(cfg["target"]), "units": q_ident(tr["units"]) if tr["units"] else "0",
+          "entity": q_ident(tr["entity"]) if tr["entity"] else "NULL", "cmp_start": tr["cmp"][0], "cmp_end": tr["cmp"][1], "cur_start": tr["cur"][0], "cur_end": tr["cur"][1]}
+    run = lambda dim: con.execute(Q["tree_windows"].format(**kw, dim=dim)).df()
+    row = lambda df, win, v: df[(df["win"] == win) & (df["value"] == v)].iloc[0]
+    as_tot = lambda r: {"t": float(r["t"]), "u": float(r["u"]), "r": int(r["r"]), "e": int(r["e"])}
+    allw = run("'all'")
+    s0, s1 = as_tot(row(allw, "cmp", "all")), as_tot(row(allw, "cur", "all"))
+    worst = max(abs(s0["t"] - tr["totals"]["cmp"]["t"]), abs(s1["t"] - tr["totals"]["cur"]["t"]), abs(s0["u"] - tr["totals"]["cmp"]["u"]), abs(s1["u"] - tr["totals"]["cur"]["u"]),
+                abs(s0["r"] - tr["totals"]["cmp"]["r"]), abs(s1["r"] - tr["totals"]["cur"]["r"]), abs(s0["e"] - tr["totals"]["cmp"]["e"]), abs(s1["e"] - tr["totals"]["cur"]["e"]))
+    seg_worst, n = 0.0, 0
+    eff_worst = 0.0
+    for d, b in tr["byDim"].items():
+        df = run(q_ident(d))
+        for g, v in enumerate(b["levels"]):
+            for win, eng in (("cmp", b["cmp"][g]), ("cur", b["cur"][g])):
+                m = df[(df["win"] == win) & (df["value"] == str(v))]
+                t = as_tot(m.iloc[0]) if len(m) else {"t": 0.0, "u": 0.0, "r": 0, "e": 0}
+                seg_worst = max(seg_worst, abs(t["t"] - eng["t"]), abs(t["u"] - eng["u"]), abs(t["r"] - eng["r"]), abs(t["e"] - eng["e"]))
+                n += 1
+        # LMDI from the SQL totals, grouped into volume and average-value cells as the engine reports them
+        for c in b["cells"]:
+            g = b["levels"].index(c["value"])
+            m0, m1 = df[(df["win"] == "cmp") & (df["value"] == str(c["value"]))], df[(df["win"] == "cur") & (df["value"] == str(c["value"]))]
+            z = {"t": 0.0, "u": 0.0, "r": 0, "e": 0}
+            eff = lmdi(tr["chain"], as_tot(m0.iloc[0]) if len(m0) else z, as_tot(m1.iloc[0]) if len(m1) else z)
+            avg = "P" if "P" in tr["chain"] else "TR"
+            mine = eff[avg] if c["factor"] == avg else sum(v for k, v in eff.items() if k != avg)
+            eff_worst = max(eff_worst, abs(mine - c["effect"]))
+    check("SQL driver-tree window totals", key, f"{tr['cmp'][0]}…{tr['cur'][1]}", "DuckDB", worst, TOL_MONEY, worst <= TOL_MONEY, "target, units, rows, distinct entities")
+    check("SQL driver-tree segment totals", key, f"{n} segment-windows", "DuckDB", seg_worst, TOL_MONEY, seg_worst <= TOL_MONEY, "every dimension, both windows")
+    leaf = lmdi(tr["chain"], s0, s1)
+    lw = max(abs(leaf[k] - tr["leafEffects"][k]) for k in tr["chain"])
+    check("LMDI leaf effects (numpy, from SQL totals)", key, f"Δ {tr['delta']:,.0f}", f"Σ {sum(leaf.values()):,.0f}", lw, TOL_MONEY, lw <= TOL_MONEY and abs(sum(leaf.values()) - tr["delta"]) <= TOL_MONEY, " · ".join(tr["chain"]))
+    check("LMDI segment effects (numpy, from SQL totals)", key, "", "", eff_worst, TOL_MONEY, eff_worst <= TOL_MONEY, "volume and average-value cells, every dimension")
+
+
 # ---------------------------------------------------------------- main
 def main() -> int:
     res_path = DATA / "engine_results.json"
@@ -360,7 +416,8 @@ def main() -> int:
         check("Rows after Sentinel dedup", key, R["quality"]["rowsOut"], len(df), abs(R["quality"]["rowsOut"] - len(df)), 0,
               R["quality"]["rowsOut"] == len(df))
         for fn in (lambda: check_ols(key, R, df), lambda: check_hw(key, R), lambda: check_iforest(key, R, df),
-                   lambda: check_segments(key, R), lambda: check_audit(key, R), lambda: check_sql(key, R, raw)):
+                   lambda: check_segments(key, R), lambda: check_audit(key, R), lambda: check_sql(key, R, raw),
+                   lambda: check_tree(key, R, raw)):
             try:
                 fn()
             except Exception as e:  # a crash is a failed check, not a silent pass

@@ -57,6 +57,16 @@ for (const [key, ds] of Object.entries(sets)) {
       return { h: fc.h, end, m: 7, phi: 0.98, init: { level: r6(init.l), trend: r6(init.b), seasonal: init.s.map(r6) },
         classic: fit(0), robust: fit(A.stats.HW_K), wapeB: r6(hw.wapeB), naiveWapeB: r6(fc.ensemble.naiveWapeB) };
     })() : null,
+    tree: st.tree ? (() => {
+      // driver-tree windows, segment totals and LMDI effects for the DuckDB + numpy re-computation
+      const a = st.tree.analyses.prior, F = st.facts, agg = (win, by) => A.tree.aggregate(F, win, null, by);
+      const tot = (o) => ({ t: r6(o.T), u: r6(o.U), r: o.R, e: o.E });
+      return { units: F.units, entity: F.entity, chain: a.chain, cmp: a.dates.cmp, cur: a.dates.cur, delta: r6(a.delta),
+        totals: { cmp: tot(a.totals.cmp), cur: tot(a.totals.cur) },
+        leafEffects: Object.fromEntries(a.chain.map((k) => [k, r6((function f(n) { return n.key === k ? n.effect : n.kids.reduce((s, c) => s + f(c), 0); })(a.root))])),
+        byDim: Object.fromEntries(Object.keys(a.byDim).map((d) => [d, { levels: F.levels[d], cmp: agg(a.window.cmp, d).map(tot), cur: agg(a.window.cur, d).map(tot),
+          cells: a.byDim[d].map((c) => ({ value: c.value, factor: c.factor, effect: r6(c.effect) })) }])) };
+    })() : null,
     iforest: ev ? {
       features: st.anomalies.iforest.features, trees: 100, sample: 256, nFlagged: st.anomalies.iforest.nFlagged,
       segmentTruthIds: (ds.truth || []).filter((t) => t.type === 'break' || t.type === 'duplicate').map((t) => t.id),

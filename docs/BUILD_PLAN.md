@@ -72,9 +72,9 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `#decide` view: scenario columns, fan chart, tornado, optimiser table, goal-seek; explanation lines; Ask intents.
 
 ## M12 — KPI driver tree (SPEC §12.2)
-- [ ] Engine: tree from config, LMDI-I decomposition, segment root-cause ranking with drill-down, window options.
-- [ ] Tests for SPEC §12.6.2; DuckDB window totals in the validator.
-- [ ] `#tree` view with window picker and root-cause sentences; Ask "why did … fall/rise".
+- [x] Engine: tree from config, LMDI-I decomposition, segment root-cause ranking with drill-down, window options.
+- [x] Tests for SPEC §12.6.2; DuckDB window totals in the validator.
+- [x] `#tree` view with window picker and root-cause sentences; Ask "why did … fall/rise".
 
 ## M13 — 3D visuals with 2D versions (SPEC §12.3)
 - [ ] `AXIOM.geo3d` projection maths + tests; canvas renderer in the UI.

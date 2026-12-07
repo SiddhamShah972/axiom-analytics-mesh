@@ -1867,7 +1867,7 @@
   const CHART_IDS = ['overview.main', 'overview.mesh', 'mesh.graph', 'forecast.backtest', 'forecast.errors', 'forecast.coverage',
     'anomalies.incidents', 'anomalies.iforest', 'anomalies.scorecard', 'drivers.coef', 'drivers.whatif', 'drivers.roi', 'drivers.curve',
     'drivers.waterfall', 'segments.pca', 'learning.error', 'learning.weights', 'learning.trust', 'data.quality',
-    'decide.scenarios', 'decide.fan', 'decide.tornado', 'decide.optimiser', 'decide.goalseek'];
+    'decide.scenarios', 'decide.fan', 'decide.tornado', 'decide.optimiser', 'decide.goalseek', 'tree.tree', 'tree.causes', 'tree.drill'];
   function narrator(state) {
     const cfg = state.config, cur = cfg.currency || 'USD', $ = (x) => U.fmtMoney(x, cur), tgt = cfg.target;
     const fc = state.forecast, an = state.anomalies, dr = state.drivers, sg = state.segments, br = state.breaks, ln = state.learning;
@@ -1963,6 +1963,8 @@
       e('learning.weights', 'Ensemble weights over time under fixed-share Hedge (η = 10, α = 0.03).', 'Stacked areas = each model\'s weight; they sum to 100% every day.', 'Final weights: ' + MODELS.map(([id, nm], i) => nm + ' ' + (ln.steps[ln.steps.length - 1].weights[i] * 100).toFixed(0) + '%').join(', ') + '.');
       e('learning.trust', "Oracle's Bayesian trust: Beta(a, b) updated daily — a + 1 when the 1-step error beats its rolling median, else b + 1.", 'Line = posterior mean a/(a+b); band = 90% credible interval.', 'Trust ended at ' + (s.oracleTrust * 100).toFixed(0) + '% after ' + ln.steps.length + ' days.');
     }
+    const ta = state.tree && state.tree.analyses.prior;
+    if (ta) Object.assign(X, tree.explain(ta, tgt));
     const dc = state.decide;
     if (dc) {
       const c = dc.context, b = dc.scenarios[0], dn = dc.scenarios[1], up = dc.scenarios[2], kl = c.kpi === 'contribution' ? 'contribution' : tgt;
@@ -2212,7 +2214,10 @@
     // 9. streaming self-improvement (Learning view)
     progress('Conductor: streaming replay');
     state.learning = hooks.stream ? step('conductor', () => hooks.stream(state, bus)) : null;
-    // 10. decision support (SPEC §12.1): scenarios, Monte Carlo, tornado and budget optimiser for the #decide view
+    // 10. KPI driver tree (SPEC §12.2) on a compact facts table kept off the enumerable state
+    const facts = hooks.tree ? step('lens', () => hooks.tree.facts(ctx.rows, cfg)) : null;
+    if (facts) { Object.defineProperty(state, 'facts', { value: facts, enumerable: false }); state.tree = step('lens', () => hooks.tree.run(state, facts)); }
+    // 11. decision support (SPEC §12.1): scenarios, Monte Carlo, tornado and budget optimiser for the #decide view
     progress('Strategist: scenarios and Monte Carlo');
     state.decide = hooks.decide ? step('strategist', () => hooks.decide(state, { seed: (cfg.seed || 0) + 20261207 })) : null;
     state.agents = bus.snapshot();
@@ -2370,7 +2375,12 @@
       return out(state.segments.k + ' segments of ' + state.segments.entity.join(' × ') + ' (silhouette ' + state.segments.silhouette.toFixed(2) + '): ' + state.segments.clusters.map((c) => '"' + c.name + '" ' + c.size + ' (' + Math.round(c.share * 100) + '% of ' + cfg.target + ')').join(', ') + '.', 'segments', 'segments');
     if (/roi|marketing/.test(t))
       return out(dr && dr.roi ? 'Marginal ROI of ' + dr.roi.driver + ': ' + dr.roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (dr.roi.trim ? '. Every group is below break-even: trimming 10% of ' + dr.roi.trim.group + "'s budget nets " + $(dr.roi.trim.net) + '/yr after lost gross profit.' : dr.roi.recommendation ? '. Moving 10% of ' + dr.roi.recommendation.from + "'s budget to " + dr.roi.recommendation.to + ' adds ' + $(dr.roi.recommendation.gain) + '/yr.' : '.') : 'No spend-like driver in this dataset, so ROI is not available.', 'drivers', 'roi');
-    if (/why|driver|cause|change/.test(t) && dr && dr.attribution) {
+    const tq = state.tree && state.tree.analyses;
+    if (tq && /why|caus|fall|fell|drop|rise|rose|grow|grew|declin/.test(t)) {
+      const a = /year|yoy|last year/.test(t) && tq.yoy ? tq.yoy : /break|competit/.test(t) && tq.break ? tq.break : tq.prior;
+      return out(a.sentences.join(' '), 'tree', 'why');
+    }
+    if (/why|drive|cause|change/.test(t) && dr && dr.attribution) {
       const a = dr.attribution, mv = a.movers.slice(0, 3);
       return out(cfg.target + ' moved ' + U.fmtPct(a.pct) + ' (' + $(a.delta) + ') in the last 28 days vs the prior 28. Biggest movers: ' + mv.map((x) => x.dim + '=' + x.value + ' ' + $(x.delta)).join(', ') + '.' + (a.mix ? ' Split: volume ' + $(a.mix.volume) + ', mix ' + $(a.mix.mix) + ', rate ' + $(a.mix.rate) + '.' : ''), 'drivers', 'why');
     }
@@ -2378,6 +2388,143 @@
   }
 
   /* @@SECTIONS@@ */
+  /* ======================================================================
+     KPI driver tree (SPEC §12.2): Target = Volume × Average value, decomposed exactly with
+     LMDI-I (Ang 2004), then traced to segment × factor root causes with one level of drill-down.
+     Works on a compact per-row facts table so any pair of windows can be compared.
+     ====================================================================== */
+  const tree = {};
+  const UNITS = /^(units?|qty|quantity|volume|items|unit_count)$/i;
+  // Compact facts table from cleaned rows: day index, target, units, entity code, dimension codes.
+  tree.facts = function (rows, cfg) {
+    const N = rows.length, ms = new Float64Array(N);
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < N; i++) { const v = U.parseDate(rows[i][cfg.time]); ms[i] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    const nDays = N ? Math.round((hi - lo) / DAY) + 1 : 0;
+    const units = cfg.metrics.find((m) => m !== cfg.target && UNITS.test(m)) || null;
+    const entity = cfg.entity && cfg.entity.length === 1 ? cfg.entity[0] : null;
+    const day = new Int32Array(N), y = new Float64Array(N), u = units ? new Float64Array(N) : null, e = entity ? new Int32Array(N) : null;
+    const codes = (col) => { const idx = new Map(), arr = new Int32Array(N); for (let i = 0; i < N; i++) { const k = String(rows[i][col]); if (!idx.has(k)) idx.set(k, idx.size); arr[i] = idx.get(k); } return { arr, levels: Array.from(idx.keys()) }; };
+    for (let i = 0; i < N; i++) { day[i] = Math.round((ms[i] - lo) / DAY); y[i] = +rows[i][cfg.target] || 0; if (u) u[i] = +rows[i][units] || 0; }
+    let nEnt = 0;
+    if (entity) { const c = codes(entity); e.set(c.arr); nEnt = c.levels.length; }
+    const dims = {}, levels = {};
+    for (const d of cfg.dims) { const c = codes(d); dims[d] = c.arr; levels[d] = c.levels; }
+    return { N, nDays, dates: U.range(nDays).map((i) => U.fmtDate(lo + i * DAY)), day, y, u, e, nEnt, dims, levels, target: cfg.target, units, entity, priceLike: cfg.drivers.some((x) => /price/i.test(x)) };
+  };
+  // Leaf factors of the chain, the tree above them, and their labels.
+  tree.chain = function (F) {
+    const lv = (F.entity ? ['E', 'RE'] : ['R']).concat(F.units ? ['UR', 'P'] : ['TR']);
+    const lab = {
+      T: F.target, U: F.units, P: F.priceLike ? 'average price' : 'average ' + F.target + ' per ' + F.units,
+      R: F.entity ? 'transactions' : 'rows', E: 'active ' + F.entity, RE: 'transactions per ' + F.entity,
+      UR: F.units + ' per row', TR: 'average ' + F.target + ' per ' + (F.entity ? 'transaction' : 'row'),
+    };
+    const kids = F.units ? { T: ['U', 'P'], U: ['R', 'UR'] } : { T: ['R', 'TR'] };
+    if (F.entity) kids.R = ['E', 'RE'];
+    return { leaves: lv, kids, labels: lab, volume: F.units ? 'U' : 'R', average: F.units ? 'P' : 'TR' };
+  };
+  const factorValues = (a) => ({ T: a.T, U: a.U, R: a.R, E: a.E, P: a.U ? a.T / a.U : 0, UR: a.R ? a.U / a.R : 0, RE: a.E ? a.R / a.E : 0, TR: a.R ? a.T / a.R : 0 });
+  // Window totals for rows passing keep(i), optionally grouped by a dimension.
+  function windowAgg(F, win, keep, by) {
+    const [a, b] = win, nv = by ? F.levels[by].length : 1, codes = by ? F.dims[by] : null;
+    const out = U.range(nv).map(() => ({ T: 0, U: 0, R: 0, E: 0 }));
+    const seen = F.e ? new Uint8Array(nv * F.nEnt) : null;
+    for (let i = 0; i < F.N; i++) {
+      const d = F.day[i];
+      if (d < a || d > b || (keep && !keep(i))) continue;
+      const g = codes ? codes[i] : 0, o = out[g];
+      o.T += F.y[i]; o.R++; if (F.u) o.U += F.u[i];
+      if (seen) { const k = g * F.nEnt + F.e[i]; if (!seen[k]) { seen[k] = 1; o.E++; } }
+    }
+    return out;
+  }
+  const logMean = (a, b) => (Math.abs(a - b) < 1e-12 * Math.max(Math.abs(a), 1) ? a : (a - b) / (Math.log(a) - Math.log(b)));
+  // LMDI-I effects of the leaf factors; sum exactly to T1 − T0. Missing or non-positive cells go wholly to the first leaf.
+  tree.lmdi = function (ch, a0, a1) {
+    const x0 = factorValues(a0), x1 = factorValues(a1), eff = {};
+    const ok = ch.leaves.every((k) => x0[k] > 0 && x1[k] > 0) && a0.T > 0 && a1.T > 0;
+    if (!ok) { ch.leaves.forEach((k, i) => { eff[k] = i === 0 ? a1.T - a0.T : 0; }); return { eff, x0, x1, exact: false }; }
+    const L = logMean(a1.T, a0.T);
+    ch.leaves.forEach((k) => { eff[k] = L * Math.log(x1[k] / x0[k]); });
+    return { eff, x0, x1, exact: true };
+  };
+  const nodeEffect = (ch, eff, k) => (ch.kids[k] ? U.sum(ch.kids[k].map((c) => nodeEffect(ch, eff, c))) : eff[k] || 0);
+  tree.windows = function (F, preset, opts = {}) {
+    const n = F.nDays, h = Math.min(28, Math.floor(n / 2)), cur = [n - h, n - 1];
+    if (preset === 'yoy' && n >= 364 + h) return { id: 'yoy', label: 'vs the same ' + h + ' days a year earlier', cur, cmp: [n - h - 364, n - 1 - 364] };
+    if (preset === 'break' && opts.tau !== undefined && opts.tau - h >= 0) return { id: 'break', label: 'vs the ' + h + ' days before the break on ' + F.dates[opts.tau], cur, cmp: [opts.tau - h, opts.tau - 1] };
+    if (preset === 'custom' && opts.cur && opts.cmp) return { id: 'custom', label: 'vs ' + F.dates[opts.cmp[0]] + ' … ' + F.dates[opts.cmp[1]], cur: opts.cur, cmp: opts.cmp };
+    return { id: 'prior', label: 'vs the prior ' + h + ' days', cur, cmp: [n - 2 * h, n - h - 1] };
+  };
+  // Root causes: segment × factor cells for every dimension, the leading one drilled one level further.
+  tree.analyse = function (F, win, opts = {}) {
+    const ch = tree.chain(F), cur = opts.currency || 'USD', $ = (x) => U.fmtMoney(x, cur);
+    const A0 = windowAgg(F, win.cmp)[0], A1 = windowAgg(F, win.cur)[0], top = tree.lmdi(ch, A0, A1), dT = A1.T - A0.T;
+    const node = (k) => ({ key: k, label: ch.labels[k], v0: top.x0[k], v1: top.x1[k], pct: top.x0[k] ? top.x1[k] / top.x0[k] - 1 : null, effect: nodeEffect(ch, top.eff, k), kids: (ch.kids[k] || []).map(node) });
+    const root = node('T');
+    const seg = (keep, by) => {
+      const s0 = windowAgg(F, win.cmp, keep, by), s1 = windowAgg(F, win.cur, keep, by), cells = [];
+      F.levels[by].forEach((v, g) => {
+        if (!s0[g].R && !s1[g].R) return;
+        const r = tree.lmdi(ch, s0[g], s1[g]);
+        const vol = nodeEffect(ch, r.eff, ch.volume), avg = nodeEffect(ch, r.eff, ch.average);
+        const sub = ch.kids[ch.volume] ? ch.kids[ch.volume].map((k) => ({ key: k, label: ch.labels[k], effect: nodeEffect(ch, r.eff, k) })) : [];
+        const base = { dim: by, value: v, t0: s0[g].T, t1: s1[g].T, delta: s1[g].T - s0[g].T, exact: r.exact };
+        cells.push(Object.assign({ factor: ch.volume, label: ch.labels[ch.volume], effect: vol, sub }, base), Object.assign({ factor: ch.average, label: ch.labels[ch.average], effect: avg }, base));
+      });
+      return cells.sort((a, b) => Math.abs(b.effect) - Math.abs(a.effect));
+    };
+    const byDim = {};
+    for (const d of Object.keys(F.dims)) if (F.levels[d].length >= 2 && F.levels[d].length <= 200) byDim[d] = seg(null, d);
+    const dims = Object.keys(byDim).sort((a, b) => Math.abs(byDim[b][0].effect) - Math.abs(byDim[a][0].effect));
+    const lead = dims[0] ? { dim: dims[0], cells: byDim[dims[0]].slice(0, 6) } : null;
+    let drill = null;
+    if (lead) {
+      const c = lead.cells[0], gi = F.levels[c.dim].indexOf(c.value), codes = F.dims[c.dim], keep = (i) => codes[i] === gi;
+      let best = null;
+      for (const d2 of Object.keys(F.dims)) {
+        if (d2 === c.dim) continue;
+        const cells = seg(keep, d2).filter((x) => x.factor === c.factor && (x.t0 || x.t1));
+        if (cells.length < 2) continue;
+        if (!best || Math.abs(cells[0].effect) > Math.abs(best.cells[0].effect)) best = { dim: d2, within: c.dim + '=' + c.value, factor: c.factor, label: c.label, parent: c.effect, cells: cells.slice(0, 4) };
+      }
+      drill = best;
+    }
+    const gross = lead ? U.sum(byDim[lead.dim].map((x) => Math.abs(x.effect))) : 0;
+    const offsetting = Math.abs(dT) < 0.25 * gross;
+    const share = (x) => (dT ? Math.round((x / dT) * 100) + '% of the net change' : '');
+    const fx = (x) => (x >= 0 ? '+' : '−') + $(Math.abs(x));
+    const sentences = [
+      F.target + ' ' + U.fmtPct(A0.T ? dT / A0.T : 0) + ' (' + fx(dT) + ') ' + win.label + ': ' + root.kids.map((k) => k.label + ' ' + fx(k.effect) + (k.pct !== null ? ' (' + U.fmtPct(k.pct) + ')' : '')).join(', ') + '.',
+    ];
+    if (lead) {
+      const big = lead.cells.filter((x, i) => i === 0 || Math.abs(x.effect) >= 0.15 * Math.abs(lead.cells[0].effect)).slice(0, 3);
+      sentences.push('Root cause by ' + lead.dim + ': ' + big.map((x) => x.dim + '=' + x.value + ' ' + x.label + ' ' + fx(x.effect) + (offsetting ? '' : ' (' + share(x.effect) + ')')).join('; ') + '.' + (offsetting ? ' Moves largely offset each other: gross movement ' + $(gross) + ' vs net ' + fx(dT) + '.' : ''));
+    }
+    if (drill) sentences.push('Within ' + drill.within + ', ' + drill.label + ' ' + fx(drill.parent) + ' comes from ' + drill.cells.slice(0, 2).map((x) => x.dim + '=' + x.value + ' ' + fx(x.effect)).join(', ') + '.');
+    return { window: win, labels: ch.labels, chain: ch.leaves, totals: { cmp: A0, cur: A1 }, delta: dT, pct: A0.T ? dT / A0.T : 0, root, byDim, lead, drill, offsetting, gross, sentences, dates: { cur: [F.dates[win.cur[0]], F.dates[win.cur[1]]], cmp: [F.dates[win.cmp[0]], F.dates[win.cmp[1]]] } };
+  };
+  tree.aggregate = windowAgg;
+  // Explanation lines for the three tree charts, for any analysis (the UI regenerates them when the window changes).
+  tree.explain = function (ta, tgt) {
+    const lab = Object.values(ta.labels).filter(Boolean), kids = ta.root.kids, X = {};
+    const e = (id, what, read, sowhat) => { X[id] = { what, read, sowhat }; };
+    e('tree.tree', tgt + ' broken into its parts: ' + kids.map((k) => k.label).join(' × ') + (kids.some((k) => k.kids.length) ? ', and ' + kids.filter((k) => k.kids.length).map((k) => k.label + ' = ' + k.kids.map((c) => c.label).join(' × ')).join('; ') : '') + '. ' + ta.dates.cur.join(' … ') + ' ' + ta.window.label + '.',
+      'Each row = one factor: its value then → now, % change, and the dollars of ' + tgt + ' change it explains (LMDI, Ang 2004: the parts add up exactly). Pink = adds, grey = subtracts.',
+      ta.sentences[0]);
+    e('tree.causes', 'The same change split by segment and factor for every dimension; the dimension with the most concentrated cause is shown first.',
+      'Bar = dollars of ' + tgt + ' change from that segment\'s ' + lab.slice(1, 3).join(' or ') + '; shares are of the net change and can exceed 100% when other segments offset.',
+      ta.sentences[1] || 'No dimension to split by.');
+    e('tree.drill', 'The top root cause traced one level further, through the next dimension.', 'Bar = dollars of the same factor\'s change, per sub-segment.', ta.sentences[2] || 'No further split: the top cause has a single sub-segment.');
+    return X;
+  };
+  tree.run = function (state, F) {
+    const tau = state.breaks && state.breaks.steps.length ? state.breaks.steps[0].tau : undefined;
+    const presets = ['prior', 'yoy', 'break'].map((p) => tree.windows(F, p, { tau })).filter((w, i, a) => a.findIndex((x) => x.id === w.id) === i);
+    return { presets: presets.map((w) => w.id), analyses: Object.fromEntries(presets.map((w) => [w.id, tree.analyse(F, w, { currency: state.config.currency })])) };
+  };
+  hooks.tree = tree;
   /* ======================================================================
      Decision support (SPEC §12.1): scenarios, Monte Carlo, tornado, budget optimiser, goal-seek.
      Pure functions over a finished state; the UI calls them live as inputs change.
@@ -2572,7 +2719,7 @@
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, stream, ask, reprice, whatif, decide, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, ask, reprice, whatif, decide, tree, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };

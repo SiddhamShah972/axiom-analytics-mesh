@@ -37,3 +37,17 @@ SELECT {dim} AS value, SUM(CAST({target} AS DOUBLE)) AS total,
 FROM clean
 GROUP BY 1
 ORDER BY total DESC;
+
+-- name: tree_windows
+-- KPI driver tree (SPEC §12.2): target, units, rows and distinct entities per window, by one dimension
+-- ({dim} = 'all' for the totals). {units} and {entity} are 0 / NULL when the dataset has none.
+WITH clean AS (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true)),
+w AS (
+  SELECT *, CASE WHEN CAST({time} AS DATE) BETWEEN DATE '{cmp_start}' AND DATE '{cmp_end}' THEN 'cmp'
+                 WHEN CAST({time} AS DATE) BETWEEN DATE '{cur_start}' AND DATE '{cur_end}' THEN 'cur' END AS win
+  FROM clean WHERE {target} IS NOT NULL
+)
+SELECT win, CAST({dim} AS VARCHAR) AS value, SUM(CAST({target} AS DOUBLE)) AS t, SUM(CAST({units} AS DOUBLE)) AS u,
+       COUNT(*) AS r, COUNT(DISTINCT {entity}) AS e
+FROM w WHERE win IS NOT NULL
+GROUP BY 1, 2;

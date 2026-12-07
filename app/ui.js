@@ -928,7 +928,7 @@
 (function () {
   'use strict';
   const A = window.AXIOM, U = A.U, X = A.ui._;
-  const { esc, S, $, money, pct, mount, niceTicks, axisFmt, bindTips, card, viewHead, VIEWS, LABELS } = X;
+  const { esc, S, $, money, pct, num, mount, niceTicks, axisFmt, bindTips, card, viewHead, VIEWS, LABELS } = X;
   const q = (sel, root) => (root || document).querySelector(sel);
   const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const grid = (cells) => '<div class="grid" style="margin-top:1rem">' + cells.join('') + '</div>';
@@ -1089,7 +1089,68 @@
     $('gsOut').innerHTML = g.reachable ? 'Change <b>' + esc(lever === 'shock' ? 'market shock' : lever) + '</b> by <b class="num">' + esc(fmtV(g.value)) + '</b> (on top of the ' + esc(S.st.decide.scenarios[D.sel].name.toLowerCase()) + ' case) to reach ' + esc(money(g.achieved)) + '.' : esc(g.note);
   }
 
-  LABELS.decide = 'Decide';
-  Object.assign(VIEWS, { decide: vDecide });
-  if (S.st && location.hash === '#decide') X.render();
+  /* ---------- Driver tree view (SPEC §12.2) ---------- */
+  const valFmt = (k, v) => (v === null || v === undefined || !isFinite(v) ? '—' : k === 'T' || k === 'TR' ? money(v) : k === 'P' ? U.fmtMoney(v, S.st.config.currency).replace(/(\.\d)$/, '$10') : k === 'UR' || k === 'RE' ? v.toFixed(2) : num(v));
+  const fx = (x) => (Math.abs(x) < 0.5 ? '$0' : (x >= 0 ? '+' : '−') + money(Math.abs(x)));
+  // diverging bar: centre = 0, pink adds, grey subtracts
+  const divBar = (e, max, lbl) => {
+    const w = Math.min(50, (Math.abs(e) / (max || 1)) * 50);
+    return '<div class="track div"><div class="fill' + (e >= 0 ? ' acc' : '') + '" style="left:' + (e >= 0 ? 50 : 50 - w).toFixed(2) + '%;width:' + w.toFixed(2) + '%"></div><div class="tick" style="left:calc(50% - 1px)"></div><span class="val"' + (e >= 0 ? ' style="left:4px;right:auto"' : '') + '>' + esc(lbl) + '</span></div>';
+  };
+  function treeRows(a) {
+    const out = [], walk = (n, depth) => { out.push({ n, depth }); n.kids.forEach((k) => walk(k, depth + 1)); };
+    walk(a.root, 0);
+    const max = Math.max(...out.map((o) => Math.abs(o.n.effect)));
+    return '<div class="rows tree">' + out.map(({ n, depth }) => '<div class="row" style="--d:' + depth + '"><div class="tlabel"><b>' + esc(n.label) + '</b><div class="small muted">' + esc(valFmt(n.key, n.v0) + ' → ' + valFmt(n.key, n.v1) + (n.pct !== null ? ' (' + pct(n.pct) + ')' : '')) + '</div></div>' + divBar(n.effect, max, fx(n.effect)) + '</div>').join('') + '</div>';
+  }
+  // volume sub-parts, only when more than one of them actually moved
+  const subTxt = (c) => { const m = (c.sub || []).filter((x) => Math.abs(x.effect) >= 0.5); return m.length > 1 ? ' · ' + m.map((x) => x.label + ' ' + fx(x.effect)).join(', ') : ''; };
+  function cellRows(cells, dT, offsetting) {
+    if (!cells.length) return '<p class="small muted">No segments.</p>';
+    const max = Math.max(...cells.map((c) => Math.abs(c.effect)));
+    return '<div class="rows">' + cells.map((c) => '<div class="row"><div>' + esc(c.dim + '=' + c.value) + '<div class="small muted">' + esc(c.label + (dT && !offsetting ? ' · ' + pct(c.effect / dT, 0).replace('+', '') + ' of net' : '') + subTxt(c)) + '</div></div>' + divBar(c.effect, max, fx(c.effect)) + '</div>').join('') + '</div>';
+  }
+  function vTree() {
+    const st = S.st, F = st.facts;
+    if (!st.tree || !F) { $('view').innerHTML = viewHead('Driver tree') + '<p class="muted">Not available for this dataset.</p>'; return; }
+    S.treeSel = S.treeSel && S.treeSel.st === st ? S.treeSel : { st, preset: 'prior', a: st.tree.analyses.prior, dim: null };
+    const T = S.treeSel, ids = st.tree.presets, names = { prior: 'Prior 28 days', yoy: 'Same period last year', break: 'Before the break', custom: 'Custom' };
+    let h = viewHead('Driver tree', 'root cause of the change in ' + st.config.target);
+    h += '<section class="card"><header><h2>Compare</h2><span class="sub">every figure below is recomputed for the chosen windows</span></header><div class="filters" role="radiogroup" aria-label="Comparison window">' +
+      ids.concat('custom').map((p) => '<label class="small"><input type="radio" name="trWin" value="' + p + '"' + (p === T.preset ? ' checked' : '') + '> ' + esc(names[p]) + '</label>').join('') + '</div>' +
+      '<div class="form-grid" id="trCustom"' + (T.preset === 'custom' ? '' : ' hidden') + '>' + [['trC0', 'Compare from'], ['trC1', 'Compare to'], ['trN0', 'Current from'], ['trN1', 'Current to']].map(([id, l]) => '<label>' + l + '<input type="date" id="' + id + '" min="' + F.dates[0] + '" max="' + F.dates[F.nDays - 1] + '"></label>').join('') + '</div></section>';
+    h += '<div id="trBody"></div>';
+    $('view').innerHTML = h;
+    const setDates = (a) => { [['trC0', a.dates.cmp[0]], ['trC1', a.dates.cmp[1]], ['trN0', a.dates.cur[0]], ['trN1', a.dates.cur[1]]].forEach(([id, v]) => { $(id).value = v; }); };
+    setDates(T.a); renderTree();
+    qa('input[name=trWin]').forEach((el) => el.addEventListener('change', () => {
+      T.preset = el.value; $('trCustom').hidden = T.preset !== 'custom';
+      if (T.preset !== 'custom') { T.a = st.tree.analyses[T.preset]; setDates(T.a); renderTree(); } else custom();
+    }));
+    const custom = () => {
+      const ix = (id) => F.dates.indexOf($(id).value), c0 = ix('trC0'), c1 = ix('trC1'), n0 = ix('trN0'), n1 = ix('trN1');
+      if ([c0, c1, n0, n1].some((v) => v < 0) || c1 < c0 || n1 < n0) { $('trBody').innerHTML = '<p class="err">Pick valid dates inside ' + esc(F.dates[0] + ' … ' + F.dates[F.nDays - 1]) + ', each range start ≤ end.</p>'; return; }
+      T.a = A.tree.analyse(F, A.tree.windows(F, 'custom', { cmp: [c0, c1], cur: [n0, n1] }), { currency: st.config.currency }); renderTree();
+    };
+    ['trC0', 'trC1', 'trN0', 'trN1'].forEach((id) => $(id).addEventListener('change', () => { if (T.preset === 'custom') custom(); }));
+  }
+  function renderTree() {
+    const T = S.treeSel, a = T.a, tgt = S.st.config.target, dims = Object.keys(a.byDim).sort((x, y) => Math.abs(a.byDim[y][0].effect) - Math.abs(a.byDim[x][0].effect));
+    const dim = T.dim && a.byDim[T.dim] ? T.dim : dims[0];
+    const cells = [];
+    cells.push(span(12, '<section class="card"><header><h2>' + esc(tgt + ' ' + pct(a.pct) + ' (' + fx(a.delta) + ') ' + a.window.label) + '</h2><span class="sub">' + esc(a.dates.cmp.join(' … ') + ' → ' + a.dates.cur.join(' … ')) + '</span></header><ul class="brief">' + a.sentences.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></section>'));
+    cells.push(span(6, card('tree.tree', 'KPI tree: what ' + tgt + "'s change is made of", 'LMDI · parts add up exactly', treeRows(a))));
+    cells.push(span(6, card('tree.causes', dim ? 'Root causes by ' + dim : 'Root causes', { html: dims.length > 1 ? '<label class="small">Split by <select id="trDim">' + dims.map((d) => '<option' + (d === dim ? ' selected' : '') + '>' + esc(d) + '</option>').join('') + '</select></label>' : '' },
+      dim ? cellRows(a.byDim[dim].slice(0, 8), a.delta, a.offsetting) + (a.offsetting ? '<p class="small muted">' + esc('Moves largely offset: gross movement ' + money(a.gross) + ' vs net ' + fx(a.delta) + ', so shares of the net change are not shown.') + '</p>' : '') : '<p class="small muted">No dimensions.</p>')));
+    if (a.drill) cells.push(span(12, card('tree.drill', 'Drill-down: ' + a.drill.within + ' ' + a.drill.label + ' (' + fx(a.drill.parent) + ') by ' + a.drill.dim, 'top cause, one level further', cellRows(a.drill.cells, 0, true))));
+    $('trBody').innerHTML = grid(cells);
+    // explanation lines follow the window on screen, not only the default one
+    const live = A.tree.explain(a, tgt);
+    qa('#trBody .explain').forEach((el) => { const e = live[el.getAttribute('data-explain')]; if (!e) return; const d = el.children; d[0].lastChild.textContent = ' ' + e.what; d[1].lastChild.textContent = ' ' + e.read; d[2].lastChild.textContent = ' ' + e.sowhat; });
+    if ($('trDim')) $('trDim').addEventListener('change', () => { T.dim = $('trDim').value; renderTree(); });
+  }
+
+  LABELS.decide = 'Decide'; LABELS.tree = 'Driver tree';
+  Object.assign(VIEWS, { decide: vDecide, tree: vTree });
+  if (S.st && (location.hash === '#decide' || location.hash === '#tree')) X.render();
 })();

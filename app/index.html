@@ -127,6 +127,9 @@ table.scen tbody#scOut tr.out-first th, table.scen tbody#scOut tr.out-first td {
 table.scen th[scope=row] { font-weight: 500; }
 table.scen thead th { white-space: normal; vertical-align: bottom; min-width: 8.5rem; }
 .narrow-only { display: none; }
+.rows.tree .row > .tlabel { padding-left: calc(var(--d) * 1rem); border-left: 2px solid transparent; }
+.rows.tree .row[style*="--d:1"] > .tlabel, .rows.tree .row[style*="--d:2"] > .tlabel { border-left-color: var(--grid); }
+.track.div .val { white-space: nowrap; }
 @media (max-width: 719px) {
   .narrow-only { display: flex; }
   table.scen .c0, table.scen .c1, table.scen .c2 { display: none; }
@@ -214,7 +217,7 @@ footer.foot { max-width: 1400px; margin: 1rem auto 2rem; padding: 0 1rem; color:
   </div>
   <nav class="views" id="nav" aria-label="Views">
     <a href="#overview">Overview</a><a href="#mesh">Agent mesh</a><a href="#forecast">Forecast</a><a href="#anomalies">Anomalies</a>
-    <a href="#drivers">Drivers</a><a href="#decide">Decide</a><a href="#segments">Segments</a><a href="#learning">Learning</a><a href="#data">Data &amp; config</a>
+    <a href="#drivers">Drivers</a><a href="#tree">Driver tree</a><a href="#decide">Decide</a><a href="#segments">Segments</a><a href="#learning">Learning</a><a href="#data">Data &amp; config</a>
     <a href="#security">Security &amp; audit</a><a href="#skills">Skills &amp; blueprint</a>
   </nav>
 </header>

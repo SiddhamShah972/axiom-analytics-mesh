@@ -23,6 +23,7 @@ for (const [name, make] of [['retail', () => A.data.retail(7)], ['bank', () => A
   if (ev) console.log('Isolation forest: P ' + pct(ev.model.precision) + ' R ' + pct(ev.model.recall) + ' F1 ' + pct(ev.model.f1) + ' | rules P ' + pct(ev.rules.precision) + ' R ' + pct(ev.rules.recall) + ' F1 ' + pct(ev.rules.f1));
   if (s.anomalies.evaluation) console.log('Ground truth: ' + s.anomalies.evaluation.items.map((x) => x.id + (x.detected ? '✓' : '✗')).join(' ') + ' — recall ' + s.anomalies.evaluation.detected + '/' + s.anomalies.evaluation.total + ', incident precision ' + pct(s.anomalies.evaluation.precision));
   if (s.segments) console.log('Segments: k=' + s.segments.k + ' silhouette ' + s.segments.silhouette.toFixed(3) + ' — ' + s.segments.clusters.map((c) => c.name + ' (' + c.size + ')').join(', '));
+  if (s.tree) console.log('Tree: ' + s.tree.analyses.prior.sentences.slice(0, 2).join(' '));
   if (s.decide) {
     const dc = s.decide, [b, dn, up] = dc.scenarios, m = (x) => A.U.fmtMoney(x), o = dc.optimiser;
     console.log('Decide: ' + dc.context.kpi + ' base ' + m(b.det.kpi) + ' (MC 90% ' + m(b.mc.kpi.p5) + '–' + m(b.mc.kpi.p95) + ', P(hit) ' + pct(b.mc.pHit) + '), downside ' + m(dn.det.kpi) + ', upside ' + m(up.det.kpi) +
