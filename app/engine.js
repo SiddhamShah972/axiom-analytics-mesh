@@ -1867,7 +1867,7 @@
   const CHART_IDS = ['overview.main', 'overview.mesh', 'mesh.graph', 'forecast.backtest', 'forecast.errors', 'forecast.coverage',
     'anomalies.incidents', 'anomalies.iforest', 'anomalies.scorecard', 'drivers.coef', 'drivers.whatif', 'drivers.roi', 'drivers.curve',
     'drivers.waterfall', 'segments.pca', 'learning.error', 'learning.weights', 'learning.trust', 'data.quality',
-    'decide.scenarios', 'decide.fan', 'decide.tornado', 'decide.optimiser', 'decide.goalseek', 'tree.tree', 'tree.causes', 'tree.drill'];
+    'decide.scenarios', 'decide.fan', 'decide.tornado', 'decide.optimiser', 'decide.goalseek', 'tree.tree', 'tree.causes', 'tree.drill', 'overview.map', 'decide.surface'];
   function narrator(state) {
     const cfg = state.config, cur = cfg.currency || 'USD', $ = (x) => U.fmtMoney(x, cur), tgt = cfg.target;
     const fc = state.forecast, an = state.anomalies, dr = state.drivers, sg = state.segments, br = state.breaks, ln = state.learning;
@@ -1965,6 +1965,17 @@
     }
     const ta = state.tree && state.tree.analyses.prior;
     if (ta) Object.assign(X, tree.explain(ta, tgt));
+    const C = state.facts ? geo3d.columns(state) : null;
+    if (C) {
+      const w = C.worst, gs = C.cols.filter((c) => c.growth !== null).map((c) => c.growth);
+      e('overview.map', 'One column per ' + (C.childDim || C.groupDim) + (C.nested ? ' grouped by ' + C.groupDim : ' × ' + C.childDim) + ': height = ' + tgt + ' over the last 28 days, colour = growth ' + C.windows.label + '. Schematic layout, not geography; the 2D view shows the same tiles flat.',
+        'Taller = bigger; pink = shrinking, grey = flat, blue = growing. Tour steps through the biggest and the weakest columns; hover a column for its numbers.',
+        w ? 'Weakest: ' + w.label + (C.nested ? ' (' + C.groupDim + ' ' + w.group + ')' : '') + ' ' + U.fmtPct(w.growth) + ' vs a median of ' + U.fmtPct(U.median(gs)) + '; biggest: ' + C.biggest.label + ' ' + $(C.biggest.value) + '.' : 'Biggest: ' + C.biggest.label + ' ' + $(C.biggest.value) + '.');
+    }
+    const SF = state.decide ? decide.surface(state) : null;
+    if (SF) e('decide.surface', 'Contribution over the next ' + SF.h + ' days for every mix of ' + SF.price + ' (−20% to +20%) and ' + SF.spend + ' (−50% to +50%), from the same elasticities and margin as the scenarios.',
+      'Height and colour = contribution; dark dot = today; pink dot = highest point on the grid; pink outline = the range of daily ' + SF.price + ' and ' + SF.spend + ' the data has seen (P5–P95).',
+      'Today ' + $(SF.base) + '; best on the grid ' + $(SF.best.v) + ' at ' + SF.price + ' ' + U.fmtPct(SF.best.x, 0) + ', ' + SF.spend + ' ' + U.fmtPct(SF.best.y, 0) + (SF.best.onEdge ? ' — on the grid edge and outside the observed range, so treat it as the model extrapolating; test small moves inside the outline first.' : '.'));
     const dc = state.decide;
     if (dc) {
       const c = dc.context, b = dc.scenarios[0], dn = dc.scenarios[1], up = dc.scenarios[2], kl = c.kpi === 'contribution' ? 'contribution' : tgt;
@@ -2717,9 +2728,122 @@
   };
 
 
+  /* ======================================================================
+     3D views (SPEC §12.3): projection maths (no DOM) + the data for the profit surface and the
+     column map. The UI draws them on a canvas; Node tests the maths.
+     ====================================================================== */
+  const geo3d = {};
+  // Camera orbiting the origin: yaw around the vertical axis, pitch above the ground, perspective with focal f.
+  geo3d.camera = (yaw, pitch, dist = 3.2, f = 1.6) => ({ yaw, pitch, dist, f, cy: Math.cos(yaw), sy: Math.sin(yaw), cp: Math.cos(pitch), sp: Math.sin(pitch) });
+  // World (x right, y depth, z up) → view → screen. Returns screen x, y and depth (larger = farther).
+  geo3d.project = function (p, cam, W, H) {
+    const x1 = p[0] * cam.cy - p[1] * cam.sy, y1 = p[0] * cam.sy + p[1] * cam.cy;
+    // camera at (0, −dist·cos p, dist·sin p) looking at the origin: forward (0, cos p, −sin p), up (0, sin p, cos p)
+    const zc = cam.dist + y1 * cam.cp - p[2] * cam.sp, yv = y1 * cam.sp + p[2] * cam.cp;
+    const s = (cam.f * Math.min(W, H) * 0.5) / Math.max(1e-6, zc);
+    return { x: W / 2 + x1 * s, y: H / 2 - yv * s, depth: zc, scale: s };
+  };
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  // Lambert shading of a polygon's face for a fixed light from the upper left front.
+  geo3d.shade = function (pts, light = [-0.4, -0.55, 0.75]) {
+    const n = norm(cross(sub3(pts[1], pts[0]), sub3(pts[2], pts[0]))), L = norm(light);
+    return 0.45 + 0.55 * Math.abs(n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+  };
+  // Painter's algorithm: project polygons, sort by layer (floors first), then far → near by mean depth.
+  geo3d.render = function (polys, cam, W, H) {
+    return polys.map((p) => { const s = p.pts.map((q) => geo3d.project(q, cam, W, H)); return Object.assign({}, p, { scr: s, depth: U.mean(s.map((v) => v.depth)), light: p.flat ? 1 : geo3d.shade(p.pts) }); })
+      .sort((a, b) => (a.layer || 0) - (b.layer || 0) || b.depth - a.depth);
+  };
+  // Axis-aligned box as five visible-candidate faces (no bottom).
+  geo3d.box = (x0, y0, x1, y1, h) => [
+    [[x0, y0, h], [x1, y0, h], [x1, y1, h], [x0, y1, h]],
+    [[x0, y0, 0], [x1, y0, 0], [x1, y0, h], [x0, y0, h]], [[x1, y0, 0], [x1, y1, 0], [x1, y1, h], [x1, y0, h]],
+    [[x1, y1, 0], [x0, y1, 0], [x0, y1, h], [x1, y1, h]], [[x0, y1, 0], [x0, y0, 0], [x0, y0, h], [x0, y1, h]],
+  ];
+  // Point-in-polygon on screen (ray casting) for hover hit-tests.
+  geo3d.inside = function (x, y, scr) {
+    let c = false;
+    for (let i = 0, j = scr.length - 1; i < scr.length; j = i++) {
+      const a = scr[i], b = scr[j];
+      if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c;
+    }
+    return c;
+  };
+
+  // Profit surface: contribution over h days on a price × spend grid, from the M11 economic model.
+  decide.surface = function (state, opts = {}) {
+    const ctx = decide.context(state);
+    if (!ctx || !ctx.price || !ctx.spend) return null;
+    const K = opts.k || 25, pr = opts.price || [-0.2, 0.2], sp = opts.spend || [-0.5, 0.5];
+    const xs = U.range(K).map((i) => pr[0] + ((pr[1] - pr[0]) * i) / (K - 1)), ys = U.range(K).map((j) => sp[0] + ((sp[1] - sp[0]) * j) / (K - 1));
+    const val = (a, b) => decide.evaluate(ctx, { changes: { [ctx.price]: a, [ctx.spend]: b }, shock: 0, cost: 0 }).contribution;
+    const z = ys.map((b) => xs.map((a) => val(a, b)));
+    let best = { i: 0, j: 0, v: -Infinity };
+    z.forEach((row, j) => row.forEach((v, i) => { if (v > best.v) best = { i, j, v }; }));
+    // observed range: day-to-day variation of the aggregate driver around its mean (P5–P95), so the scenario stays inside what the data saw
+    const d = state.daily, rangeOf = (name) => { const a = Array.from(d.drivers[name]).filter((v) => v > 0), m = U.mean(a); return [U.quantile(a, 0.05) / m - 1, U.quantile(a, 0.95) / m - 1]; };
+    const base = val(0, 0);
+    return {
+      price: ctx.price, spend: ctx.spend, h: ctx.h, xs, ys, z, base, current: { x: 0, y: 0, v: base },
+      best: { x: xs[best.i], y: ys[best.j], v: best.v, onEdge: best.i === 0 || best.i === K - 1 || best.j === 0 || best.j === K - 1 },
+      observed: { price: rangeOf(ctx.price), spend: rangeOf(ctx.spend) }, min: Math.min(...z.flat()), max: Math.max(...z.flat()),
+    };
+  };
+  // Column map: one column per entity of the group hierarchy, height = last 28 days' target, colour = growth vs the prior 28.
+  const COMPASS = { north: [1, 0], south: [1, 2], east: [2, 1], west: [0, 1], central: [1, 1], centre: [1, 1], center: [1, 1], northeast: [2, 0], northwest: [0, 0], southeast: [2, 2], southwest: [0, 2] };
+  geo3d.columns = function (state) {
+    const F = state.facts, cfg = state.config;
+    if (!F) return null;
+    // growth vs the same days a year earlier when the data covers it (removes seasonality), else vs the prior window
+    const n = F.nDays, h = Math.min(28, Math.floor(n / 2)), cur = [n - h, n - 1], yoy = n >= 364 + h;
+    const cmp = yoy ? [n - h - 364, n - 1 - 364] : [n - 2 * h, n - h - 1];
+    // group → child: the group dimension and a dimension nested in it (store in region); else the first two dimensions as a grid
+    let gDim = cfg.group && F.dims[cfg.group] ? cfg.group : null, cDim = null;
+    if (gDim) for (const d of Object.keys(F.dims)) {
+      if (d === gDim) continue;
+      const map = new Map(); let ok = true;
+      for (let i = 0; i < F.N && ok; i++) { const c = F.dims[d][i], g = F.dims[gDim][i]; if (map.has(c) && map.get(c) !== g) ok = false; else map.set(c, g); }
+      if (ok && F.levels[d].length > F.levels[gDim].length) { cDim = d; break; }
+    }
+    const dims = Object.keys(F.dims).filter((d) => F.levels[d].length >= 2 && F.levels[d].length <= 20);
+    if (!cDim) { gDim = dims[0]; cDim = dims[1] || null; }
+    if (!gDim) return null;
+    const agg = (win) => {
+      const out = new Map();
+      for (let i = 0; i < F.N; i++) {
+        const dd = F.day[i]; if (dd < win[0] || dd > win[1]) continue;
+        const k = F.dims[gDim][i] + '|' + (cDim ? F.dims[cDim][i] : 0); out.set(k, (out.get(k) || 0) + F.y[i]);
+      }
+      return out;
+    };
+    const A1 = agg(cur), A0 = agg(cmp);
+    const nested = !!(cfg.group && gDim === cfg.group && cDim);
+    const groups = F.levels[gDim].map((g, gi) => ({ name: g, gi })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const compass = nested && groups.every((g) => COMPASS[String(g.name).toLowerCase()]);
+    const cols = [];
+    groups.forEach((g, k) => {
+      const kids = cDim ? F.levels[cDim].map((c, ci) => ({ c, ci })).filter(({ ci }) => A1.has(g.gi + '|' + ci) || A0.has(g.gi + '|' + ci)) : [{ c: null, ci: 0 }];
+      const side = Math.ceil(Math.sqrt(kids.length));
+      kids.sort((a, b) => String(a.c).localeCompare(String(b.c))).forEach(({ c, ci }, m) => {
+        const v1 = A1.get(g.gi + '|' + ci) || 0, v0 = A0.get(g.gi + '|' + ci) || 0;
+        let gx, gy;
+        if (compass) { const [cx, cy] = COMPASS[String(g.name).toLowerCase()]; gx = cx * (side + 1) + (m % side); gy = cy * (side + 1) + Math.floor(m / side); }
+        else if (nested) { gx = m; gy = k; } else { gx = m; gy = k; }
+        cols.push({ group: g.name, child: c, label: cDim ? (nested ? c : g.name + ' · ' + c) : g.name, gx, gy, value: v1, prior: v0, growth: v0 > 0 ? v1 / v0 - 1 : null });
+      });
+    });
+    const byGrowth = cols.filter((c) => c.growth !== null).sort((a, b) => a.growth - b.growth);
+    // colour scale saturates at the 90th percentile of |growth| so one outlier cannot wash out the rest
+    const colorLim = byGrowth.length ? Math.max(0.05, U.quantile(byGrowth.map((c) => Math.abs(c.growth)), 0.9)) : 0.05;
+    return { colorLim, groupDim: gDim, childDim: cDim, nested, layout: compass ? 'compass' : 'grid', cols, max: Math.max(...cols.map((c) => c.value)), biggest: cols.slice().sort((a, b) => b.value - a.value)[0], worst: byGrowth[0] || null, bestGrowth: byGrowth[byGrowth.length - 1] || null,
+      windows: { cur: [F.dates[cur[0]], F.dates[cur[1]]], cmp: [F.dates[cmp[0]], F.dates[cmp[1]]], label: yoy ? 'vs the same ' + h + ' days a year earlier' : 'vs the prior ' + h + ' days' }, target: cfg.target };
+  };
+
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, stream, ask, reprice, whatif, decide, tree, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, ask, reprice, whatif, decide, tree, geo3d, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };

@@ -77,9 +77,9 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `#tree` view with window picker and root-cause sentences; Ask "why did … fall/rise".
 
 ## M13 — 3D visuals with 2D versions (SPEC §12.3)
-- [ ] `AXIOM.geo3d` projection maths + tests; canvas renderer in the UI.
-- [ ] Profit surface and 3D column map, each with 2D toggle, tour and text summary.
-- [ ] Tests for SPEC §12.6.3; view matrix without console errors.
+- [x] `AXIOM.geo3d` projection maths + tests; canvas renderer in the UI.
+- [x] Profit surface and 3D column map, each with 2D toggle, tour and text summary.
+- [x] Tests for SPEC §12.6.3; view matrix without console errors.
 
 ## M14 — Insight scoring and closed loop (SPEC §12.4)
 - [ ] Scores, urgency, controllability assumptions; Now-what cards; Executive top 5.

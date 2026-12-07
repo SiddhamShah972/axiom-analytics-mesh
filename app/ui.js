@@ -928,7 +928,7 @@
 (function () {
   'use strict';
   const A = window.AXIOM, U = A.U, X = A.ui._;
-  const { esc, S, $, money, pct, num, mount, niceTicks, axisFmt, bindTips, card, viewHead, VIEWS, LABELS } = X;
+  const { esc, S, $, money, pct, num, mount, niceTicks, axisFmt, bindTips, card, viewHead, VIEWS, LABELS, showTip, hideTip, reduced } = X;
   const q = (sel, root) => (root || document).querySelector(sel);
   const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const grid = (cells) => '<div class="grid" style="margin-top:1rem">' + cells.join('') + '</div>';
@@ -1014,8 +1014,11 @@
       '<div class="form-grid"><label>Outcome<select id="gsKpi">' + kpis.map(([k, l]) => '<option value="' + k + '"' + (k === c.kpi ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' +
       '<label>Target (next ' + c.h + ' days)<input type="number" id="gsTarget" step="1000"></label><label>Lever<select id="gsLever">' + levers.map(([k, l]) => '<option value="' + esc(k) + '">' + esc(l) + '</option>').join('') + '</select></label></div>' +
       '<div id="gsOut" class="answer" style="margin:.6rem 0 0" aria-live="polite"></div>')));
+    const SF = A.decide.surface(st);
+    if (SF) cells.push(span(12, card('decide.surface', 'Profit surface: contribution for every ' + SF.price + ' × ' + SF.spend + ' mix', sub3d('surface', 'next ' + SF.h + ' days · M11 model'), body3d('surface'))));
     h += grid(cells);
     $('view').innerHTML = h;
+    if (SF) { surfaceScene(q('[data-s3=surface]'), SF); bind2d('surface', (el) => surface2d(el, SF)); }
     renderOutputs(); renderSelected(); bindDecide();
     if (op) renderOpt(op);
     q('#gsTarget').value = Math.round((D.res[D.sel].det[c.kpi === 'contribution' ? 'contribution' : 'revenue'] || 0) * 1.05);
@@ -1150,7 +1153,192 @@
     if ($('trDim')) $('trDim').addEventListener('change', () => { T.dim = $('trDim').value; renderTree(); });
   }
 
+  /* ---------- 3D on canvas (SPEC §12.3): no library; projection maths from AXIOM.geo3d ---------- */
+  const G3 = A.geo3d;
+  const cssRGB = (name) => {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    if (v[0] === '#') { const h = v.length === 4 ? v.slice(1).split('').map((c) => c + c).join('') : v.slice(1, 7); return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); }
+    const m = v.match(/[\d.]+/g); return m ? m.slice(0, 3).map(Number) : [128, 128, 128];
+  };
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const rgb = (c, k = 1) => 'rgb(' + c.map((v) => Math.round(Math.min(255, v * k))).join(',') + ')';
+  const dark = () => document.documentElement.getAttribute('data-theme') === 'dark' || (!document.documentElement.getAttribute('data-theme') && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  // sequential ramp (one hue, light → dark in light mode; dark → light in dark mode) and a diverging pink–grey–blue scale
+  const seqRamp = (t) => (dark() ? mix([18, 56, 74], [124, 192, 255], t) : mix([214, 232, 251], [11, 74, 153], t));
+  const divRamp = (g, lim) => { const t = U.clamp(g / (lim || 1), -1, 1), mid = cssRGB('--context'); return t < 0 ? mix(mid, cssRGB('--accent'), -t) : mix(mid, cssRGB('--s1'), t); };
+  /* scene3d: o = { build(): {polys:[{pts, rgb, tip, key}], labels:[{p, text, strong}]}, stops:[{yaw, pitch, note, hl:(poly)=>bool}], aria, height } */
+  function scene3d(el, o) {
+    const st = { yaw: o.stops[0].yaw, pitch: o.stops[0].pitch, stop: 0, free: false, drag: null, hl: o.stops[0].hl || null, anim: null };
+    el.innerHTML = '<div class="filters scene-ctl"><button class="btn" type="button" data-act="tour">Tour: 1 / ' + o.stops.length + '</button><button class="btn" type="button" data-act="free" aria-pressed="false">Free rotate: off</button></div>' +
+      '<p class="small tour-note" aria-live="polite"></p><canvas role="img" tabindex="0" style="width:100%;display:block;touch-action:pan-y"></canvas>';
+    const cv = el.querySelector('canvas'), noteEl = el.querySelector('.tour-note'), tourB = el.querySelector('[data-act=tour]'), freeB = el.querySelector('[data-act=free]');
+    cv.setAttribute('aria-label', o.aria);
+    let scene = null, drawn = [], W = 0, H = o.height || 340;
+    const draw = () => {
+      if (!W) return;
+      const dpr = window.devicePixelRatio || 1; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + 'px';
+      const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+      scene = scene || o.build();
+      const cam = G3.camera(st.yaw, st.pitch, o.dist || 3.6, o.f || 2.9);
+      drawn = G3.render(scene.polys, cam, W, H);
+      const panel = rgb(cssRGB('--panel')), acc = rgb(cssRGB('--accent'));
+      for (const p of drawn) {
+        g.beginPath(); p.scr.forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y))); g.closePath();
+        if (p.fill !== false) { g.fillStyle = rgb(p.rgb, p.light); g.fill(); }
+        if (p.edge !== false) { g.strokeStyle = p.edge || panel; g.lineWidth = p.edgeW || 1; g.stroke(); }
+        if (st.hl && st.hl(p)) { g.strokeStyle = acc; g.lineWidth = 2.5; g.stroke(); }
+      }
+      const font = getComputedStyle(document.body).fontFamily;
+      for (const l of scene.labels) {
+        const q = G3.project(l.p, cam, W, H);
+        if (l.dot) { g.beginPath(); g.arc(q.x, q.y, 6, 0, 2 * Math.PI); g.fillStyle = l.accent ? acc : rgb(cssRGB('--ink')); g.fill(); g.lineWidth = 2; g.strokeStyle = panel; g.stroke(); }
+        const ty = l.dot ? q.y - 16 : q.y;
+        g.font = (l.strong ? '600 ' : '400 ') + '13px ' + font; g.textAlign = l.align || 'center'; g.textBaseline = 'middle';
+        g.lineWidth = 4; g.strokeStyle = panel; g.strokeText(l.text, q.x, ty); g.fillStyle = rgb(cssRGB(l.accent ? '--accent-ink' : l.strong ? '--ink' : '--ink-2')); g.fillText(l.text, q.x, ty);
+      }
+    };
+    const go = (k) => {
+      st.stop = k; const s0 = o.stops[k]; st.hl = s0.hl || null; noteEl.textContent = s0.note; tourB.textContent = 'Tour: ' + (k + 1) + ' / ' + o.stops.length;
+      const y0 = st.yaw, p0 = st.pitch, t0 = performance.now(), D = reduced() ? 0 : 600;
+      cancelAnimationFrame(st.anim);
+      const tick = (t) => { const u = D ? Math.min(1, (t - t0) / D) : 1, e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2; st.yaw = y0 + (s0.yaw - y0) * e; st.pitch = p0 + (s0.pitch - p0) * e; draw(); if (u < 1) st.anim = requestAnimationFrame(tick); };
+      if (D) st.anim = requestAnimationFrame(tick); else tick(t0);
+    };
+    tourB.addEventListener('click', () => go((st.stop + 1) % o.stops.length));
+    freeB.addEventListener('click', () => { st.free = !st.free; freeB.setAttribute('aria-pressed', String(st.free)); freeB.textContent = 'Free rotate: ' + (st.free ? 'on' : 'off'); cv.style.cursor = st.free ? 'grab' : ''; cv.style.touchAction = st.free ? 'none' : 'pan-y'; });
+    cv.addEventListener('pointerdown', (e) => { if (!st.free) return; st.drag = { x: e.clientX, y: e.clientY, yaw: st.yaw, pitch: st.pitch }; cv.setPointerCapture(e.pointerId); });
+    cv.addEventListener('pointerup', () => { st.drag = null; });
+    cv.addEventListener('keydown', (e) => { if (!st.free) return; const k = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.08], ArrowDown: [0, -0.08] }[e.key]; if (k) { e.preventDefault(); st.yaw += k[0]; st.pitch = U.clamp(st.pitch + k[1], 0.12, 1.45); draw(); } });
+    cv.addEventListener('pointermove', (e) => {
+      const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      if (st.drag) { st.yaw = st.drag.yaw + (e.clientX - st.drag.x) * 0.01; st.pitch = U.clamp(st.drag.pitch + (e.clientY - st.drag.y) * 0.006, 0.12, 1.45); draw(); return; }
+      for (let i = drawn.length - 1; i >= 0; i--) if (drawn[i].tip && G3.inside(x, y, drawn[i].scr)) { showTip(esc(drawn[i].tip).replace(/\n/g, '<br>'), e.clientX, e.clientY); return; }
+      hideTip();
+    });
+    cv.addEventListener('pointerleave', hideTip);
+    noteEl.textContent = o.stops[0].note;
+    mount(cv.parentNode, (_, w) => { W = w; draw(); });
+    el.__redraw = () => { scene = null; draw(); };
+  }
+  // theme switches change the palette: redraw every live scene
+  new MutationObserver(() => qa('.scene3d').forEach((el) => el.__redraw && el.__redraw())).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  // a card that shows a 3D scene with a one-click 2D version
+  const sub3d = (key, sub) => ({ html: esc(sub) + ' <button class="btn small" type="button" data-toggle2d="' + key + '" aria-pressed="false">2D view</button>' });
+  const body3d = (key) => '<div class="scene3d" data-s3="' + key + '"></div><div class="flat2d" data-s2="' + key + '" hidden></div>';
+  function bind2d(key, draw2d) {
+    const b = q('[data-toggle2d="' + key + '"]'), s3 = q('[data-s3="' + key + '"]'), s2 = q('[data-s2="' + key + '"]');
+    let drawn = false;
+    b.addEventListener('click', () => {
+      const flat = b.getAttribute('aria-pressed') !== 'true';
+      b.setAttribute('aria-pressed', String(flat)); b.textContent = flat ? '3D view' : '2D view'; s3.hidden = flat; s2.hidden = !flat; hideTip();
+      if (flat && !drawn) { draw2d(s2); drawn = true; }
+      if (!flat && s3.__redraw) s3.__redraw();
+    });
+  }
+
+  /* Profit surface (Decide view) */
+  function surfaceScene(el, S0) {
+    const K = S0.xs.length, span0 = S0.max - S0.min || 1, zOf = (v) => ((v - S0.min) / span0) * 0.9, X = (i) => -1 + (2 * i) / (K - 1);
+    const xOf = (a) => -1 + (2 * (a - S0.xs[0])) / (S0.xs[K - 1] - S0.xs[0]), yOf = (b) => -1 + (2 * (b - S0.ys[0])) / (S0.ys[K - 1] - S0.ys[0]);
+    const inObs = (a, b) => a >= S0.observed.price[0] && a <= S0.observed.price[1] && b >= S0.observed.spend[0] && b <= S0.observed.spend[1];
+    const obsVals = []; S0.z.forEach((row, j) => row.forEach((v, i) => { if (inObs(S0.xs[i], S0.ys[j])) obsVals.push(v); }));
+    const pl = (a) => pct(a, 0) + ' ' + S0.price, sl = (b) => pct(b, 0) + ' ' + S0.spend;
+    const stops = [
+      { yaw: -0.65, pitch: 0.62, note: 'You are here: ' + S0.price + ' and ' + S0.spend + ' as today give ' + money(S0.base) + ' contribution over the next ' + S0.h + ' days. Height = contribution for each mix on the grid.' },
+      { yaw: 0.55, pitch: 0.5, note: 'The highest point on this grid is ' + pl(S0.best.x) + ', ' + sl(S0.best.y) + ': ' + money(S0.best.v) + (S0.best.onEdge ? '. It sits on the edge of the grid, far outside the range the data has seen, so it is the constant-elasticity model extrapolating, not a plan.' : '.'), hl: (p) => p.best },
+      { yaw: -0.15, pitch: 1.05, note: 'Inside the observed range (pink outline: ' + S0.price + ' ' + pct(S0.observed.price[0], 0) + '…' + pct(S0.observed.price[1], 0) + ', ' + S0.spend + ' ' + pct(S0.observed.spend[0], 0) + '…' + pct(S0.observed.spend[1], 0) + ') contribution only runs from ' + money(Math.min(...obsVals)) + ' to ' + money(Math.max(...obsVals)) + '. That is the part of the surface the data supports.', hl: (p) => p.obs },
+    ];
+    scene3d(el, { height: 360, stops, aria: 'Profit surface: contribution over ' + S0.h + ' days for ' + S0.price + ' −20% to +20% and ' + S0.spend + ' −50% to +50%. Today ' + money(S0.base) + '; highest grid point ' + money(S0.best.v) + ' at ' + pl(S0.best.x) + ', ' + sl(S0.best.y) + '.',
+      build: () => {
+        const polys = [];
+        for (let j = 0; j < K - 1; j++) for (let i = 0; i < K - 1; i++) {
+          const v = [S0.z[j][i], S0.z[j][i + 1], S0.z[j + 1][i + 1], S0.z[j + 1][i]], m = U.mean(v);
+          const a = (S0.xs[i] + S0.xs[i + 1]) / 2, b = (S0.ys[j] + S0.ys[j + 1]) / 2;
+          polys.push({ pts: [[X(i), X(j), zOf(v[0])], [X(i + 1), X(j), zOf(v[1])], [X(i + 1), X(j + 1), zOf(v[2])], [X(i), X(j + 1), zOf(v[3])]], rgb: seqRamp((m - S0.min) / span0), edge: false, obs: inObs(a, b),
+            best: Math.abs(S0.xs[i] - S0.best.x) < 1e-9 && Math.abs(S0.ys[j] - S0.best.y) < 1e-9 || Math.abs(S0.xs[i + 1] - S0.best.x) < 1e-9 && Math.abs(S0.ys[j + 1] - S0.best.y) < 1e-9,
+            tip: S0.price + ' ' + pct(a, 0) + ', ' + S0.spend + ' ' + pct(b, 0) + '\ncontribution ' + money(m) + (inObs(a, b) ? '' : '\noutside the observed range') });
+        }
+        // floor and observed-range outline (flat, drawn under the surface)
+        polys.push({ pts: [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], rgb: cssRGB('--panel-2'), flat: true, layer: -2, edge: rgb(cssRGB('--line')) });
+        const ox = S0.observed.price.map(xOf), oy = S0.observed.spend.map(yOf);
+        polys.push({ pts: [[ox[0], oy[0], 0], [ox[1], oy[0], 0], [ox[1], oy[1], 0], [ox[0], oy[1], 0]], rgb: cssRGB('--accent'), flat: true, layer: -1, fill: false, edge: rgb(cssRGB('--accent')), edgeW: 2 });
+        const zc = zOf(S0.base), zb = zOf(S0.best.v);
+        const labels = [
+          { p: [-1.12, 0, 0], text: S0.spend, align: 'right' }, { p: [0, -1.18, 0], text: S0.price },
+          { p: [-0.82, -1.16, 0], text: pct(S0.xs[0], 0) }, { p: [1, -1.12, 0], text: pct(S0.xs[K - 1], 0) },
+          { p: [-1.12, -0.8, 0], text: pct(S0.ys[0], 0), align: 'right' }, { p: [-1.1, 1, 0], text: pct(S0.ys[K - 1], 0), align: 'right' },
+          { p: [xOf(0), yOf(0), zc + 0.14], text: 'today ' + money(S0.base), strong: true, dot: true, dotOff: 0 },
+          { p: [xOf(S0.best.x), yOf(S0.best.y), zb + 0.14], text: 'best on grid ' + money(S0.best.v), strong: true, accent: true, dot: true },
+        ];
+        return { polys, labels };
+      } });
+  }
+  function surface2d(el, S0) {
+    mount(el, (el, W) => {
+      const K = S0.xs.length, narrow = W < 520, m = { l: narrow ? 46 : 60, r: 14, t: 10, b: 44 }, side = Math.min(W - m.l - m.r, 420), cw = side / K;
+      const x = (a) => m.l + ((a - S0.xs[0]) / (S0.xs[K - 1] - S0.xs[0])) * (side - cw) + cw / 2, y = (b) => m.t + side - (((b - S0.ys[0]) / (S0.ys[K - 1] - S0.ys[0])) * (side - cw) + cw / 2);
+      const H = side + m.t + m.b, span0 = S0.max - S0.min || 1;
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc('Profit heatmap: contribution by ' + S0.price + ' (x) and ' + S0.spend + ' (y)') + '">';
+      S0.z.forEach((row, j) => row.forEach((v, i) => { s += '<rect x="' + (x(S0.xs[i]) - cw / 2).toFixed(1) + '" y="' + (y(S0.ys[j]) - cw / 2).toFixed(1) + '" width="' + (cw + 0.5).toFixed(1) + '" height="' + (cw + 0.5).toFixed(1) + '" style="fill:' + rgb(seqRamp((v - S0.min) / span0)) + '" data-tip="' + esc(S0.price + ' ' + pct(S0.xs[i], 0) + ', ' + S0.spend + ' ' + pct(S0.ys[j], 0) + '\ncontribution ' + money(v)) + '"/>'; }));
+      const o = S0.observed;
+      s += '<rect x="' + x(o.price[0]).toFixed(1) + '" y="' + y(o.spend[1]).toFixed(1) + '" width="' + (x(o.price[1]) - x(o.price[0])).toFixed(1) + '" height="' + (y(o.spend[0]) - y(o.spend[1])).toFixed(1) + '" style="fill:none;stroke:var(--accent);stroke-width:2"/>';
+      s += '<circle cx="' + x(0).toFixed(1) + '" cy="' + y(0).toFixed(1) + '" r="6" style="fill:var(--ink);stroke:var(--panel);stroke-width:2" data-tip="' + esc('today: ' + money(S0.base)) + '"/>';
+      s += '<circle cx="' + x(S0.best.x).toFixed(1) + '" cy="' + y(S0.best.y).toFixed(1) + '" r="7" style="fill:var(--accent);stroke:var(--panel);stroke-width:2" data-tip="' + esc('best on grid: ' + money(S0.best.v) + (S0.best.onEdge ? ' (grid edge: extrapolation)' : '')) + '"/>';
+      [S0.xs[0], 0, S0.xs[K - 1]].forEach((a) => { s += '<text x="' + x(a).toFixed(1) + '" y="' + (m.t + side + 16) + '" text-anchor="middle">' + esc(pct(a, 0)) + '</text>'; });
+      [S0.ys[0], 0, S0.ys[K - 1]].forEach((b) => { s += '<text x="' + (m.l - 6) + '" y="' + (y(b) + 4).toFixed(1) + '" text-anchor="end">' + esc(pct(b, 0)) + '</text>'; });
+      s += '<text x="' + (m.l + side / 2) + '" y="' + (H - 6) + '" text-anchor="middle" class="lbl-strong">' + esc(S0.price + ' change') + '</text>';
+      s += '<text x="' + (m.l + side + 10) + '" y="' + (m.t + 12) + '" class="lbl-strong">' + esc(S0.spend + ' ↑') + '</text>';
+      el.innerHTML = s + '</svg><div class="legend"><span class="dot" style="--c:var(--ink)">Today</span><span class="dot" style="--c:var(--accent)">Best on grid</span><span style="--c:var(--accent)">Observed range</span><span>Darker = more contribution</span></div>';
+      bindTips(el);
+    });
+  }
+
+  /* Column map (Overview) */
+  const colTip = (C, c) => (C.nested || !C.childDim ? c.label + (C.nested ? ' (' + C.groupDim + ' ' + c.group + ')' : '') : C.groupDim + ' ' + c.group + ' · ' + C.childDim + ' ' + c.child) + '\n' + C.target + ' ' + money(c.value) + '\n' + (c.growth === null ? 'new' : pct(c.growth) + ' ' + C.windows.label);
+  function columnsScene(el, C) {
+    const gxs = C.cols.map((c) => c.gx), gys = C.cols.map((c) => c.gy), nx = Math.max(...gxs) + 1, ny = Math.max(...gys) + 1, cell = 2 / Math.max(nx, ny);
+    const ox = -(nx * cell) / 2, oy = -(ny * cell) / 2, lim = C.colorLim;
+    const pos = (c) => [ox + (c.gx + 0.5) * cell, oy + (c.gy + 0.5) * cell];
+    const tipOf = (c) => colTip(C, c);
+    const w = C.worst, bgst = C.biggest;
+    const stops = [
+      { yaw: -0.5, pitch: 0.75, note: 'Each column is one ' + (C.childDim || C.groupDim) + (C.nested ? ', placed in its ' + C.groupDim + (C.layout === 'compass' ? ' by compass point' : '') : '') + '. Height = ' + C.target + ' over the last 28 days; colour = growth ' + C.windows.label + ' (pink = shrinking, blue = growing). Schematic layout, not geography.' },
+      { yaw: 0.35, pitch: 0.55, note: 'Biggest: ' + bgst.label + ' with ' + money(bgst.value) + (bgst.growth !== null ? ' (' + pct(bgst.growth) + ')' : '') + '.', hl: (p) => p.c === bgst },
+      w ? { yaw: 1.1, pitch: 0.6, note: 'Weakest growth: ' + w.label + (C.nested ? ' in ' + w.group : '') + ' at ' + pct(w.growth) + C.cols.filter((c) => c !== w && c.group === w.group && c.growth !== null && c.growth < 0).map((c) => '; ' + c.label + ' ' + pct(c.growth)).join('') + ', while the median column grew ' + pct(U.median(C.cols.filter((c) => c.growth !== null).map((c) => c.growth))) + '.', hl: (p) => p.c.group === w.group && (C.nested || p.c === w) } : null,
+    ].filter(Boolean);
+    scene3d(el, { height: 360, stops, dist: 4.1, aria: 'Column map of ' + C.target + ' by ' + (C.childDim || C.groupDim) + ': ' + C.cols.map((c) => c.label + ' ' + money(c.value) + (c.growth !== null ? ' ' + pct(c.growth) : '')).join('; '),
+      build: () => {
+        const polys = [], gap = cell * 0.18;
+        polys.push({ pts: [[ox - 0.05, oy - 0.05, -0.002], [ox + nx * cell + 0.05, oy - 0.05, -0.002], [ox + nx * cell + 0.05, oy + ny * cell + 0.05, -0.002], [ox - 0.05, oy + ny * cell + 0.05, -0.002]], rgb: cssRGB('--panel-2'), flat: true, layer: -1, edge: rgb(cssRGB('--line')), c: {} });
+        for (const c of C.cols) {
+          const [cx, cy] = pos(c), h = Math.max(0.01, (c.value / (C.max || 1)) * 0.9), col = c.growth === null ? cssRGB('--context') : divRamp(c.growth, lim);
+          G3.box(cx - cell / 2 + gap / 2, cy - cell / 2 + gap / 2, cx + cell / 2 - gap / 2, cy + cell / 2 - gap / 2, h).forEach((pts) => polys.push({ pts, rgb: col, c, tip: tipOf(c) }));
+        }
+        const labels = C.cols.length <= 24 ? C.cols.map((c) => { const [cx, cy] = pos(c); return { p: [cx, cy, Math.max(0.01, (c.value / (C.max || 1)) * 0.9) + 0.08], text: String(c.label).length > 14 ? String(c.child || c.label).slice(0, 14) : String(c.label), strong: true }; }) : [];
+        if (C.nested) { const seen = {}; C.cols.forEach((c) => { (seen[c.group] = seen[c.group] || []).push(pos(c)); }); Object.entries(seen).forEach(([g, ps]) => { const mx = U.mean(ps.map((p) => p[0])), my = Math.max(...ps.map((p) => p[1])) + cell * 0.75; labels.push({ p: [mx, my, 0], text: g, accent: !!(w && w.group === g) }); }); }
+        return { polys, labels };
+      } });
+  }
+  function columns2d(el, C) {
+    const nx = Math.max(...C.cols.map((c) => c.gx)) + 1, lim = C.colorLim;
+    el.innerHTML = '<div class="tiles" style="grid-template-columns:repeat(' + nx + ',minmax(0,1fr))">' + C.cols.map((c) => {
+      const col = c.growth === null ? cssRGB('--context') : divRamp(c.growth, lim), lum = (0.299 * col[0] + 0.587 * col[1] + 0.114 * col[2]) / 255;
+      return '<div class="tile" style="grid-column:' + (c.gx + 1) + ';grid-row:' + (c.gy + 1) + ';background:' + rgb(col) + ';color:' + (lum > 0.6 ? '#06222e' : '#fff') + '" title="' + esc(colTip(C, c).replace(/\n/g, ' · ')) + '"><b>' + esc(c.label) + '</b><span>' + esc(money(c.value)) + '</span><span>' + esc(c.growth === null ? 'new' : pct(c.growth)) + '</span>' + (C.nested ? '<span class="small">' + esc(c.group) + '</span>' : '') + '</div>';
+    }).join('') + '</div><div class="legend"><span style="--c:var(--accent)">Shrinking</span><span style="--c:var(--context)">Flat</span><span style="--c:var(--s1)">Growing</span><span>Colour saturates at ±' + esc(pct(lim, 0).replace(/^\+/, '')) + '</span><span>Tiles placed as in the 3D view (schematic)</span></div>';
+  }
+  // Overview gets the column map; Decide gets the profit surface
+  const vOverview0 = VIEWS.overview;
+  VIEWS.overview = function () {
+    vOverview0();
+    const C = A.geo3d.columns(S.st);
+    if (!C) return;
+    const wrap = document.createElement('div'); wrap.className = 'grid'; wrap.style.marginTop = '1rem';
+    wrap.innerHTML = span(12, card('overview.map', C.worst && C.worst.growth < 0 ? C.worst.label + (C.nested ? ' (' + C.groupDim + ' ' + C.worst.group + ')' : '') + ' is shrinking ' + pct(C.worst.growth) + ' ' + C.windows.label : C.target + ' by ' + (C.childDim || C.groupDim) + ': size and growth', sub3d('map', 'height = last 28 days · colour = growth'), body3d('map')));
+    $('view').appendChild(wrap);
+    columnsScene(q('[data-s3=map]'), C); bind2d('map', (el) => columns2d(el, C));
+  };
+
   LABELS.decide = 'Decide'; LABELS.tree = 'Driver tree';
   Object.assign(VIEWS, { decide: vDecide, tree: vTree });
-  if (S.st && (location.hash === '#decide' || location.hash === '#tree')) X.render();
+  if (S.st) X.render();
 })();
