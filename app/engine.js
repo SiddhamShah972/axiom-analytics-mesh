@@ -1584,11 +1584,616 @@
     };
   }
 
+  /* ======================================================================
+     Lens — incident explanations (dialogue 1)
+     ====================================================================== */
+  const KIND_OWNER = { stockout: 'Store Ops', outage: 'IT', pricing: 'Pricing', risk: 'Fraud Ops', 'demand drop': 'Regional GM', 'demand surge': 'Commercial' };
+  const matches = (r, keys) => { for (const k in keys) if (String(r[k]) !== keys[k]) return false; return true; };
+  function lensExplain(ctx, inc, model) {
+    const cfg = ctx.config, rows = ctx.rows, rd = ctx.rowDay, s = inc.start, e = inc.end, m = cfg.target;
+    const nest = ctx.nest || {};
+    const K = inc.keys, kd = Object.keys(K);
+    // child dimension: first dim not in K, not a parent of a K dim, with ≥ 2 values in scope
+    const parentOfK = (d) => kd.some((c) => nest[c] && nest[c][d]);
+    const cands = kd.length ? cfg.dims.filter((d) => !(d in K) && !parentOfK(d)) : [cfg.group || cfg.dims[0]].filter(Boolean);
+    const lagHits = (t) => { let c = 0; for (let k = 1; k <= 4; k++) if (t + 7 * k >= s && t + 7 * k <= e) c++; return c; };
+    const byChild = {}, grp = {}, drvW = {}, drvP = {}, cntW = {}, cntP = {};
+    let stockW = 0, nW = 0;
+    const gdim = cfg.group && !(cfg.group in K) && !kd.some((c) => nest[c] && nest[c][cfg.group]) ? cfg.group : null;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i], t = rd[i];
+      if (t < s - 28 || t > e) continue;
+      if (!matches(r, K)) continue;
+      const y = r[m] || 0, inW = t >= s, lh = lagHits(t); // window rows also serve as lags for later window days
+      for (const d of cands) {
+        const o = byChild[d] = byChild[d] || {}, v = String(r[d]);
+        const c = o[v] = o[v] || { y: 0, ref: 0 };
+        if (inW) c.y += y; c.ref += lh * y;
+      }
+      if (gdim) { const v = String(r[gdim]); const c = grp[v] = grp[v] || { y: 0, ref: 0 }; if (inW) c.y += y; c.ref += lh * y; }
+      for (const d of cfg.drivers) {
+        const x = r[d]; if (typeof x !== 'number') continue;
+        if (inW) { drvW[d] = (drvW[d] || 0) + x; cntW[d] = (cntW[d] || 0) + 1; } else { drvP[d] = (drvP[d] || 0) + x; cntP[d] = (cntP[d] || 0) + 1; }
+      }
+      if (inW) { nW++; if (r.stockout === 1) stockW++; }
+    }
+    const obs = inc.at[m] ? inc.at[m].rel : inc.rel;
+    // child breakdown
+    let children = null;
+    for (const d of cands) {
+      const items = Object.entries(byChild[d] || {}).map(([v, c]) => { const ex = c.ref / 4; return { value: v, actual: c.y, expected: ex, dev: c.y - ex, rel: ex ? c.y / ex - 1 : 0 }; });
+      if (items.length < 2) continue;
+      const totDev = U.sum(items.map((x) => x.dev));
+      items.sort((a, b) => Math.sign(totDev) * (b.dev - a.dev));
+      const same = items.filter((x) => Math.sign(x.dev) === Math.sign(totDev) && Math.abs(x.rel) >= 0.5 * Math.abs(obs)).length;
+      const topShare = totDev ? items[0].dev / totDev : 0;
+      children = { dim: d, items, top: items[0].value, topShare, broad: same / items.length >= 0.75 && topShare < 0.5, sameShare: same / items.length };
+      break;
+    }
+    // market-wide check across the top-level group dim
+    let marketWide = null;
+    if (gdim) {
+      const gs = Object.entries(grp).map(([v, c]) => { const ex = c.ref / 4; return { value: v, rel: ex ? c.y / ex - 1 : 0 }; });
+      const all = gs.length >= 2 && gs.every((g) => Math.sign(g.rel) === Math.sign(obs) && Math.abs(g.rel) >= 0.5 * Math.abs(obs));
+      marketWide = { dim: gdim, groups: gs, all };
+    }
+    // driver deviations (> 20% vs prior 28 days in the same scope) and the change they predict
+    const drivers = [];
+    let logPred = 0;
+    for (const d of cfg.drivers) {
+      if (!cntW[d] || !cntP[d]) continue;
+      const w = drvW[d] / cntW[d], p = drvP[d] / cntP[d];
+      const dev = p ? (w - p) / Math.abs(p) : (w ? Infinity : 0);
+      if (!(Math.abs(dev) > 0.2)) continue;
+      const md = model && model.drivers.find((x) => x.name === d);
+      let pred = null;
+      if (md) {
+        const lp = md.log ? (w > 0 && p > 0 ? md.beta * Math.log(w / p) : 0) : md.beta * (w - p);
+        logPred += lp; pred = Math.exp(lp) - 1;
+      }
+      drivers.push({ name: d, prior: p, window: w, dev, pred });
+    }
+    const predicted = Math.exp(logPred) - 1;
+    const explained = drivers.length > 0 && Math.sign(predicted) === Math.sign(obs) && Math.abs(predicted) >= 0.5 * Math.abs(obs);
+    const gp = inc.at.gross_profit && cfg.target !== 'gross_profit' ? inc.at.gross_profit.rel : null;
+    const priceDrop = drivers.find((d) => /price/i.test(d.name) && d.dev < -0.2);
+    const entityRisk = cfg.entity.some((d) => /account|customer|card|user/i.test(d)) || ctx.dataset && ctx.dataset.template === 'bank';
+    let kind;
+    if (nW && stockW / nW > 0.5) kind = 'stockout';
+    else if (priceDrop && gp !== null && gp < 0) kind = 'pricing';
+    else if (obs <= -0.8 && (!children || children.sameShare >= 0.75)) kind = 'outage';
+    else if (entityRisk && inc.dir > 0) kind = 'risk';
+    else kind = obs < 0 ? 'demand drop' : 'demand surge';
+    const harmful = obs < 0 || (gp !== null && gp < -0.15) || kind === 'risk';
+    return { children, marketWide, drivers, predicted, observed: obs, explained, kind, owner: KIND_OWNER[kind], harmful, gpRel: gp };
+  }
+
+  /* ======================================================================
+     Critic — verification rules (SPEC §5)
+     ====================================================================== */
+  const critic = {
+    materiality(inc) {
+      let best = null;
+      for (const [m, a] of Object.entries(inc.at)) {
+        const ok = Math.abs(a.rel) >= 0.15 && Math.abs(a.impact) >= 0.0002 * Math.abs(a.metricTotal);
+        if (ok && (!best || Math.abs(a.rel) > Math.abs(best.a.rel))) best = { m, a };
+      }
+      return best;
+    },
+    anomaly(inc) {
+      const mat = critic.materiality(inc);
+      if (!mat) {
+        const a = inc.at[inc.metric] || { rel: inc.rel, impact: inc.impact, metricTotal: 1 };
+        return { status: 'rejected', reason: 'Immaterial: ' + inc.metric + ' ' + U.fmtPct(a.rel) + ', impact ' + U.fmtNum(a.impact, 0) + ' is below the 15% deviation / 0.02%-of-total bar.' };
+      }
+      const ex = inc.explanation;
+      if (ex && ex.marketWide && ex.marketWide.all && !(ex.kind === 'risk'))
+        return { status: 'rejected', reason: 'Market-wide shift: every ' + ex.marketWide.dim + ' moved the same way (' + ex.marketWide.groups.map((g) => g.value + ' ' + U.fmtPct(g.rel, 0)).join(', ') + ') — a calendar/seasonal pattern for Oracle, not a local incident.' };
+      if (ex && ex.explained && !ex.harmful)
+        return { status: 'rejected', reason: 'Explained & expected: ' + ex.drivers.map((d) => d.name + ' ' + U.fmtPct(d.dev, 0)).join(', ') + ' predicts ' + U.fmtPct(ex.predicted) + ' of the observed ' + U.fmtPct(ex.observed) + '.' };
+      return { status: 'verified', reason: 'Verified: ' + mat.m + ' ' + U.fmtPct(mat.a.rel) + ' vs expected (' + U.fmtNum(mat.a.impact, 0) + ')' + (ex && ex.children ? ', ' + spreadText(ex.children) : '') + (ex && ex.drivers.length && !ex.explained ? '; drivers explain only ' + U.fmtPct(ex.predicted) : ex && ex.explained ? '; driver-explained but harmful' : '; no driver explanation') + '.' };
+    },
+    driver(d, leak) {
+      if (leak) return { status: 'rejected', reason: 'Leakage: |r| > 0.95 with the target.' };
+      if (d.p < 0.05) return { status: 'verified', reason: 'Significant: p = ' + fmtP(d.p) + ', 95% CI [' + U.round(d.ci[0], 3) + ', ' + U.round(d.ci[1], 3) + '], n = ' + d.n + '.' };
+      return { status: 'rejected', reason: 'Not significant: p = ' + fmtP(d.p) + ' ≥ 0.05.' };
+    },
+    brk(b) {
+      if (b.flagged) return { status: 'verified', reason: 'Break verified: |t| = ' + Math.abs(b.t).toFixed(1) + ' > 8, share ' + U.fmtPct(b.rel) + ', ' + b.post + ' days after, still ' + U.fmtPct(b.lastDev / b.before) + ' in the last 28 days.' };
+      const why = b.reason || (Math.abs(b.t) <= 8 ? '|t| = ' + Math.abs(b.t).toFixed(1) + ' ≤ 8' : Math.abs(b.rel) <= 0.05 ? 'shift ' + U.fmtPct(b.rel) + ' below 5%' : !b.persistent ? 'not persistent in the last 28 days' : 'too few days after the split');
+      return { status: 'rejected', reason: 'Rejected: ' + why + '.' };
+    },
+    forecast(o) {
+      return o.ensemble.beatsNaive
+        ? { status: 'verified', reason: 'Ensemble WAPE ' + pct2(o.ensemble.wapeB) + ' beats seasonal naive ' + pct2(o.ensemble.naiveWapeB) + ' on the honest fold B.' }
+        : { status: 'rejected', reason: 'Ensemble WAPE ' + pct2(o.ensemble.wapeB) + ' does not beat naive ' + pct2(o.ensemble.naiveWapeB) + '; Oracle falls back to ' + o.ensemble.fallback + '.' };
+    },
+    roi(g) {
+      return g.ciExcludesZero ? { status: 'verified', reason: '95% CI of β [' + U.round(g.ci[0], 3) + ', ' + U.round(g.ci[1], 3) + '] excludes 0.' }
+        : { status: 'review', reason: 'Needs review: 95% CI of β [' + U.round(g.ci[0], 3) + ', ' + U.round(g.ci[1], 3) + '] includes 0.' };
+    },
+    segment(s) {
+      return s.silhouette >= 0.25 ? { status: 'verified', reason: 'Silhouette ' + s.silhouette.toFixed(2) + ' ≥ 0.25 at k = ' + s.k + '.' }
+        : { status: 'note', reason: 'Weak structure: silhouette ' + s.silhouette.toFixed(2) + ' < 0.25; treat segments as indicative.' };
+    },
+  };
+  const spreadText = (c) => (c.broad ? 'broad-based across ' + c.dim + ' (' + Math.round(c.sameShare * 100) + '% of values move together)'
+    : c.topShare >= 0.5 ? 'concentrated in ' + c.dim + '=' + c.top + ' (' + Math.round(c.topShare * 100) + '% of the deviation)'
+      : 'spread across ' + c.dim + ' (largest: ' + c.top + ', ' + Math.round(c.topShare * 100) + '%)');
+  const fmtP = (p) => (p < 1e-4 ? p.toExponential(1) : p.toFixed(4));
+  const pct2 = (x) => (x * 100).toFixed(2) + '%';
+
+  /* ======================================================================
+     Strategist — ranked, dollar-valued actions (SPEC §6). Works from the state alone,
+     so the assumptions editor can re-run it without re-running the mesh.
+     ====================================================================== */
+  function strategist(state) {
+    const cfg = state.config, as = cfg.assumptions || {}, cur = cfg.currency || 'USD';
+    const $ = (x) => U.fmtMoney(x, cur);
+    const acts = [];
+    const add = (a) => acts.push(Object.assign({ period: 'one-off' }, a));
+    const tr = (id) => { const a = (state.agents || []).find((x) => x.id === id); return a ? a.trust.mean : 0.67; };
+    // 1. verified incidents
+    const inc = (state.anomalies ? state.anomalies.incidents : []).filter((i) => i.verdict && i.verdict.status === 'verified');
+    const valued = inc.map((i) => {
+      const ex = i.explanation || {}, kind = ex.kind || (i.dir < 0 ? 'demand drop' : 'demand surge');
+      let m = cfg.target, v = i.at[cfg.target] ? i.at[cfg.target].impact : i.impact, f;
+      if (kind === 'pricing' && i.at.gross_profit) { m = 'gross_profit'; v = i.at.gross_profit.impact; }
+      let value = Math.abs(v);
+      f = 'Σ(actual − expected) ' + m + ' at ' + i.label + ', ' + i.startDate + (i.endDate !== i.startDate ? '…' + i.endDate : '') + ' = ' + $(v) + ' (expected = median of the same weekday 1–4 weeks earlier)';
+      if (kind === 'risk') { value = Math.abs(v) * (as.recoveryRate || 0.7); f += ' × recovery rate ' + Math.round((as.recoveryRate || 0.7) * 100) + '%'; }
+      if (m === cfg.target && i.metric === '__count' && kind === 'risk' && Math.abs(v) < 1) value = 0;
+      return { i, kind, value, f };
+    }).sort((a, b) => b.value - a.value);
+    const titles = {
+      stockout: (l) => 'Fix replenishment at ' + l + ' (stockout)', outage: (l) => 'Add POS failover / monitoring at ' + l,
+      pricing: (l) => 'Correct pricing at ' + l + ' and add a price-floor guardrail', risk: (l) => 'Block and investigate ' + l,
+      'demand drop': (l) => 'Investigate the demand drop in ' + l, 'demand surge': (l) => 'Capture the demand surge in ' + l,
+    };
+    valued.slice(0, 6).forEach(({ i, kind, value, f }) => add({
+      title: titles[kind](i.label) + ' — ' + i.startDate + (i.endDate !== i.startDate ? '…' + i.endDate : ''), owner: KIND_OWNER[kind] || 'Operations',
+      impact: value, confidence: U.clamp(0.5 + Math.abs(i.z) / 20, 0.5, 0.95), evidence: [i.findingId], formula: f, kind: 'incident',
+    }));
+    if (valued.length > 6) {
+      const rest = valued.slice(6);
+      add({ title: 'Review ' + rest.length + ' further verified incidents', owner: KIND_OWNER[rest[0].kind] || 'Operations', impact: U.sum(rest.map((x) => x.value)),
+        confidence: 0.6, evidence: rest.map((x) => x.i.findingId), formula: 'Σ of ' + rest.length + ' incident values (each Σ(actual − expected))', kind: 'incident' });
+    }
+    // 2. structural breaks (top-level only)
+    const brks = (state.breaks ? state.breaks.items : []).filter((b) => b.verdict && b.verdict.status === 'verified' && !b.nestedIn);
+    brks.forEach((b) => add({
+      title: 'Competitive response in ' + b.dim + '=' + b.value + ' (share ' + U.fmtPct(b.rel) + ' since ' + b.date + ')', owner: 'Regional GM', period: '/yr',
+      impact: b.atRisk, confidence: U.clamp(0.6 + Math.min(Math.abs(b.t), 40) / 100, 0.6, 0.9), evidence: [b.findingId], kind: 'break',
+      formula: '|Δshare| ' + (Math.abs(b.delta) * 100).toFixed(2) + ' pp × annualised ' + cfg.target + ' ' + $(state.breaks.annualTotal) + ' (last-28-day run rate × 365) = ' + $(b.atRisk) + '/yr at risk',
+    }));
+    // 3. marketing ROI reallocation
+    const roi = state.drivers && state.drivers.roi;
+    if (roi && roi.recommendation) {
+      const r = roi.recommendation, gFrom = roi.groups.find((g) => g.group === r.from), gTo = roi.groups.find((g) => g.group === r.to);
+      const ok = gFrom.verdict && gTo.verdict && gFrom.verdict.status === 'verified' && gTo.verdict.status === 'verified';
+      add({ title: 'Move 10% of ' + roi.driver + ' from ' + roi.groupDim + '=' + r.from + ' (ROI ' + U.fmtPct(gFrom.roi, 0) + ') to ' + r.to + ' (ROI ' + U.fmtPct(gTo.roi, 0) + ')',
+        owner: 'Marketing', period: '/yr', impact: Math.max(0, r.gain), confidence: ok ? 0.7 : 0.4, evidence: roi.groups.map((g) => g.findingId), kind: 'roi',
+        formula: r.formula + ' = ' + $(r.gainHi) + ' − ' + $(r.lossLo) + ' = ' + $(r.gain) + '/yr (ΔS = ' + $(r.moved) + ')' });
+    }
+    // 4. pricing from the price elasticity
+    const pd = state.drivers && state.drivers.model && state.drivers.model.drivers.find((d) => /price/i.test(d.name) && d.log);
+    if (pd && pd.verdict && pd.verdict.status === 'verified') {
+      const annual = state.drivers.annualTarget;
+      if (pd.beta > 0) {
+        const v = (Math.pow(1.03, pd.beta) - 1) * annual;
+        add({ title: 'Test a +3% price increase (revenue elasticity to price ' + pd.beta.toFixed(2) + ' > 0: demand is inelastic)', owner: 'Pricing', period: '/yr', impact: v, confidence: 0.6, evidence: [pd.findingId], kind: 'pricing',
+          formula: '(1.03^' + pd.beta.toFixed(3) + ' − 1) × annual ' + cfg.target + ' ' + $(annual) + ' = ' + $(v) + '/yr' });
+      } else {
+        const v = (Math.pow(0.97, pd.beta) - 1) * annual;
+        add({ title: 'Shift to targeted promotions (units elasticity ' + (pd.unitsElasticity !== undefined ? pd.unitsElasticity.toFixed(2) : pd.beta.toFixed(2)) + ': demand is price-elastic)', owner: 'Pricing', period: '/yr', impact: Math.max(0, v), confidence: 0.55, evidence: [pd.findingId], kind: 'pricing',
+          formula: '(0.97^' + pd.beta.toFixed(3) + ' − 1) × annual ' + cfg.target + ' ' + $(annual) + ' = ' + $(v) + '/yr from a targeted 3% price cut (revenue, before margin)' });
+      }
+    }
+    // 5. forecast → working capital
+    const fc = state.forecast;
+    if (fc && state.drivers && state.drivers.avgDailyCOGS && fc.ensemble.naiveWapeB > 0) {
+      const ratio = Math.max(0, 1 - fc.ensemble.wapeB / fc.ensemble.naiveWapeB);
+      const freed = state.drivers.avgDailyCOGS * (as.safetyStockDays || 10) * ratio, save = freed * (as.carryingCost || 0.22);
+      if (save > 0) add({ title: 'Cut safety stock using the ' + (ratio * 100).toFixed(0) + '% more accurate forecast (frees ' + $(freed) + ' working capital)', owner: 'Supply Chain / Finance', period: '/yr', impact: save,
+        confidence: U.clamp(tr('oracle'), 0.5, 0.9), evidence: [fc.findingId], kind: 'forecast',
+        formula: 'avg daily COGS ' + $(state.drivers.avgDailyCOGS) + ' × ' + (as.safetyStockDays || 10) + ' safety-stock days × (1 − ' + pct2(fc.ensemble.wapeB) + ' / ' + pct2(fc.ensemble.naiveWapeB) + ') = ' + $(freed) + ' freed; × ' + Math.round((as.carryingCost || 0.22) * 100) + '% carrying cost = ' + $(save) + '/yr' });
+    }
+    // 6. segments
+    const seg = state.segments;
+    if (seg && seg.clusters.length) {
+      const byG = (a, b) => (a.profile.growth || 0) - (b.profile.growth || 0);
+      const weak = seg.clusters.filter((c) => c.share <= 0.5).sort(byG)[0] || seg.clusters.slice().sort(byG)[0];
+      const up = as.segmentUplift === undefined ? 0.02 : as.segmentUplift;
+      const v = weak.totalTarget * (365 / state.daily.n) * up;
+      add({ title: 'Targeted programme for the "' + weak.name + '" segment (' + weak.size + ' ' + seg.entity.join(' × ') + ', growth ' + U.fmtPct(weak.profile.growth || 0, 0) + ')', owner: 'Commercial', period: '/yr', impact: v,
+        confidence: seg.verdict && seg.verdict.status === 'verified' ? 0.5 : 0.35, evidence: [seg.findingId], kind: 'segment',
+        formula: 'segment annualised ' + cfg.target + ' ' + $(weak.totalTarget * 365 / state.daily.n) + ' × assumed uplift ' + Math.round(up * 100) + '% = ' + $(v) + '/yr' });
+    }
+    // 7. fraud model vs rules
+    const ev = state.anomalies && state.anomalies.iforest && state.anomalies.iforest.evaluation;
+    if (ev && ev.labelled && ev.kind === 'fraud') {
+      const ann = 365 / state.daily.n, rec = as.recoveryRate || 0.7, mins = as.reviewMinutes || 8, cost = as.analystCost || 60;
+      const caught = ev.model.valueCaught * rec * ann, hours = Math.max(0, ev.rules.fp - ev.model.fp) * mins / 60 * ann, saved = hours * cost;
+      add({ title: 'Route isolation-forest alerts to Fraud Ops (recall ' + U.fmtPct(ev.model.recall, 0).replace('+', '') + ', precision ' + U.fmtPct(ev.model.precision, 0).replace('+', '') + ' vs rules ' + U.fmtPct(ev.rules.precision, 0).replace('+', '') + ')',
+        owner: 'Fraud Ops', period: '/yr', impact: caught + saved, confidence: 0.75, evidence: ['F-iforest'], kind: 'fraud',
+        formula: 'fraud caught by model ' + $(ev.model.valueCaught) + ' (rules ' + $(ev.rules.valueCaught) + ') × ' + Math.round(rec * 100) + '% recovery × ' + ann.toFixed(2) + ' (annualise) = ' + $(caught) + '; + (' + ev.rules.fp + ' − ' + ev.model.fp + ') fewer false alerts × ' + mins + ' min × $' + cost + '/h × ' + ann.toFixed(2) + ' = ' + $(saved) + '/yr' });
+    }
+    // 8. automation
+    const hrs = as.analystHours || 40, ac = as.analystCost || 85, cyc = as.cyclesPerYear || 12;
+    add({ title: 'Automate the analysis cycle (' + (state.analysesRun || 5) + ' analyses per run)', owner: 'Analytics', period: '/yr', impact: hrs * ac * cyc, confidence: 0.8, evidence: [], kind: 'automation',
+      formula: hrs + ' analyst hours per manual cycle × $' + ac + '/h × ' + cyc + ' cycles/yr = ' + $(hrs * ac * cyc) + '/yr (assumption, editable)' });
+    acts.sort((a, b) => b.impact * b.confidence - a.impact * a.confidence);
+    acts.forEach((a, k) => { a.priority = k + 1; a.id = 'A' + (k + 1); a.impactLabel = $(a.impact) + (a.period === '/yr' ? '/yr' : ''); });
+    const annual = U.sum(acts.filter((a) => a.period === '/yr').map((a) => a.impact)), oneOff = U.sum(acts.filter((a) => a.period !== '/yr').map((a) => a.impact));
+    return { actions: acts, impact: { total: annual + oneOff, annual, oneOff, currency: cur } };
+  }
+
+  /* ======================================================================
+     Narrator — headline, brief and chart explanations (SPEC §8.3)
+     ====================================================================== */
+  const CHART_IDS = ['overview.main', 'overview.mesh', 'mesh.graph', 'forecast.backtest', 'forecast.errors', 'forecast.coverage',
+    'anomalies.incidents', 'anomalies.iforest', 'anomalies.scorecard', 'drivers.coef', 'drivers.whatif', 'drivers.roi', 'drivers.curve',
+    'drivers.waterfall', 'segments.pca', 'learning.error', 'learning.weights', 'learning.trust', 'data.quality'];
+  function narrator(state) {
+    const cfg = state.config, cur = cfg.currency || 'USD', $ = (x) => U.fmtMoney(x, cur), tgt = cfg.target;
+    const fc = state.forecast, an = state.anomalies, dr = state.drivers, sg = state.segments, br = state.breaks, ln = state.learning;
+    const ver = an ? an.incidents.filter((i) => i.verdict.status === 'verified') : [];
+    const vb = br ? br.items.filter((b) => b.verdict.status === 'verified' && !b.nestedIn) : [];
+    const top = state.actions[0];
+    const last28 = U.sum(state.daily.overall[tgt].slice(-28)), prev28 = U.sum(state.daily.overall[tgt].slice(-56, -28));
+    // headline: the strongest verified finding by value
+    let headline;
+    const bigBreak = vb.slice().sort((a, b) => b.atRisk - a.atRisk)[0];
+    const fraud = state.actions.find((a) => a.kind === 'fraud');
+    if (bigBreak && bigBreak.atRisk >= (top ? top.impact * 0.5 : 0)) headline = bigBreak.dim[0].toUpperCase() + bigBreak.dim.slice(1) + ' ' + bigBreak.value + ' lost ' + U.fmtPct(Math.abs(bigBreak.rel)).replace('+', '') + ' of ' + tgt + ' share since ' + bigBreak.date + ' — ' + $(bigBreak.atRisk) + '/yr at risk';
+    else if (fraud) headline = 'Isolation forest catches ' + U.fmtPct(an.iforest.evaluation.model.recall, 0).replace('+', '') + ' of labelled fraud with ' + an.iforest.evaluation.model.fp + ' false alerts (rules: ' + an.iforest.evaluation.rules.fp + ') — ' + fraud.impactLabel + ' identified';
+    else if (top) headline = top.title + ' — ' + top.impactLabel;
+    else headline = tgt + ' ' + U.fmtPct(prev28 ? last28 / prev28 - 1 : 0) + ' over the last 28 days';
+    headline += '; ' + ver.length + ' incident' + (ver.length === 1 ? '' : 's') + ' verified' + (fc && fc.ensemble.beatsNaive ? ', forecast ' + (fc.ensemble.improvement * 100).toFixed(0) + '% more accurate than naive' : '') + '.';
+    const brief = [];
+    brief.push(tgt + ' was ' + $(last28) + ' over the last 28 days (' + U.fmtPct(prev28 ? last28 / prev28 - 1 : 0) + ' vs the prior 28).');
+    if (fc) brief.push('Next ' + fc.h + ' days: ' + $(fc.future.total) + ' forecast (90% range ' + $(fc.future.totalLo) + '–' + $(fc.future.totalHi) + '); backtest error ' + pct2(fc.ensemble.wapeB) + ' vs ' + pct2(fc.ensemble.naiveWapeB) + ' for a naive repeat-last-week forecast' + (fc.ensemble.beatsNaive ? '' : ' — ensemble did not win, so Oracle uses ' + fc.ensemble.fallback) + '.');
+    if (vb.length) brief.push('Structural break: ' + vb.map((b) => b.dim + '=' + b.value + ' share ' + U.fmtPct(b.rel) + ' from ' + b.date + ' (' + $(b.atRisk) + '/yr at risk)').join('; ') + '.');
+    if (ver.length) brief.push(ver.length + ' verified incident' + (ver.length > 1 ? 's' : '') + ' (of ' + an.incidents.length + ' raised; the Critic rejected the rest): ' + ver.slice().sort((a, b) => Math.abs((b.at[tgt] || b).impact) - Math.abs((a.at[tgt] || a).impact)).slice(0, 3).map((i) => i.label + ' ' + i.startDate + ' (' + (i.explanation ? i.explanation.kind : '') + ', ' + U.fmtPct(i.rel, 0) + ')').join('; ') + '.');
+    const price = dr && dr.model && dr.model.drivers.find((d) => d.unitsElasticity !== undefined);
+    const mk = dr && dr.model && dr.model.drivers.find((d) => SPEND.test(d.name));
+    if (price) brief.push('Price elasticity of units ' + price.unitsElasticity.toFixed(2) + ' (p ' + fmtP(price.p) + ')' + (mk ? '; ' + mk.name + ' elasticity ' + mk.beta.toFixed(3) + ' (p ' + fmtP(mk.p) + ')' : '') + '.');
+    if (an && an.iforest && an.iforest.evaluation && an.iforest.evaluation.kind === 'fraud') { const e = an.iforest.evaluation; brief.push('Fraud model: recall ' + (e.model.recall * 100).toFixed(1) + '%, precision ' + (e.model.precision * 100).toFixed(1) + '% vs rules ' + (e.rules.recall * 100).toFixed(1) + '% / ' + (e.rules.precision * 100).toFixed(1) + '%.'); }
+    if (top) brief.push('Top action: ' + top.title + ' (' + top.owner + ', ' + top.impactLabel + ', confidence ' + Math.round(top.confidence * 100) + '%). Total value identified ' + $(state.impact.total) + ' (' + $(state.impact.annual) + '/yr recurring + ' + $(state.impact.oneOff) + ' one-off), all from editable assumptions.');
+    if (ln) brief.push('Learning: adaptive pipeline WAPE ' + pct2(ln.summary.adaptiveWape) + ' vs static ' + pct2(ln.summary.staticWape) + ' over ' + ln.steps.length + ' streamed days; ' + ln.summary.alarms + ' drift alarm(s).');
+    const X = {};
+    const e = (id, what, read, sowhat) => { X[id] = { what, read, sowhat }; };
+    if (fc) {
+      e('overview.main', 'Daily ' + tgt + ' (all ' + state.dataset.nRows.toLocaleString('en-US') + ' rows) with the ' + fc.h + '-day ensemble forecast and its conformal 90% band.',
+        'Ink line = actuals; pink line = forecast; shaded band = 90% interval from held-out residuals; pink dots = verified incidents; dashed line = structural break.',
+        'Next ' + fc.h + ' days ' + $(fc.future.total) + ' (' + $(fc.future.totalLo) + '–' + $(fc.future.totalHi) + ')' + (vb.length ? '; the level shift at ' + vb[0].date + ' is modelled as an intervention' : '') + '.');
+      const bm = fc.models.slice().sort((a, b) => a.wapeB - b.wapeB)[0];
+      e('forecast.backtest', 'The last ' + fc.h + ' days held out (fold B): actuals vs each model and the weighted ensemble, trained only on earlier data.',
+        'Ink = actual; pink = ensemble; grey lines = individual models; band = conformal 90% interval.',
+        'Ensemble error ' + pct2(fc.ensemble.wapeB) + ' vs ' + pct2(fc.ensemble.naiveWapeB) + ' naive (' + (fc.ensemble.improvement * 100).toFixed(0) + '% better); best single model ' + bm.name + ' ' + pct2(bm.wapeB) + '.');
+      e('forecast.errors', 'Weighted absolute percentage error (WAPE) of each model on fold B, with the ensemble weight learned on fold A.',
+        'Bar length = error (shorter is better); label = weight w ∝ exp(−4·WAPE/min WAPE).',
+        fc.models.map((m) => m.name + ' ' + (m.weight * 100).toFixed(0) + '%').join(', ') + ' of the final ensemble.');
+      e('forecast.coverage', 'Share of fold-B days whose actual fell inside the 90% conformal band.',
+        'Pink marker = measured coverage; ink tick = 90% target.',
+        (fc.coverage.measured * 100).toFixed(0) + '% coverage (' + fc.coverage.covered + '/' + fc.coverage.n + ' days) with a ±' + (fc.q * 100).toFixed(1) + '% band — ' + (Math.abs(fc.coverage.measured - 0.9) <= 0.15 ? 'well calibrated' : 'treat the band with care') + '.');
+    }
+    const nAg = state.messages.length;
+    const busiest = state.agents.slice().sort((a, b) => b.sent - a.sent)[0];
+    e('overview.mesh', 'The 11 specialist agents plus the Conductor and the ' + nAg + ' messages they exchanged on this run.', 'Nodes = agents; edge width = messages between them; pink = the Critic.', busiest.name + ' was busiest (' + busiest.sent + ' messages); the Critic issued ' + state.verdicts.length + ' verdicts.');
+    e('mesh.graph', 'Who talked to whom: every message on the bus, replayable step by step.', 'Conductor in the centre, agents on the ring; edge width = message count; a pulse travels along the edge as each message is replayed.', state.verdicts.filter((v) => v.status === 'verified').length + ' findings verified and ' + state.verdicts.filter((v) => v.status === 'rejected').length + ' rejected; every number in the log is computed from the data.');
+    if (an) {
+      e('anomalies.incidents', 'Incidents: days where a series deviates from the median of the same weekday 1–4 weeks earlier by ≥ ' + an.threshold.toFixed(2) + ' robust z.',
+        'Each sparkline: ink = actual, grey = expected, pink window = the incident; card shows z, impact, the Lens explanation and the Critic verdict.',
+        ver.length + ' verified of ' + an.incidents.length + ' raised; verified impact on ' + tgt + ' ' + $(U.sum(ver.map((i) => (i.at[tgt] ? i.at[tgt].impact : 0)))) + '.');
+      const ev = an.iforest && an.iforest.evaluation;
+      e('anomalies.iforest', 'Row-level isolation forest (100 trees, 256-row subsamples) flagging the top ' + (cfg.contamination * 100).toFixed(1) + '% most isolated rows, compared with a rule baseline.',
+        'Bars = precision, recall and F1 against labelled rows; pink = model, ink = rules.',
+        ev && ev.labelled ? 'Model precision ' + (ev.model.precision * 100).toFixed(1) + '% / recall ' + (ev.model.recall * 100).toFixed(1) + '% vs rules ' + (ev.rules.precision * 100).toFixed(1) + '% / ' + (ev.rules.recall * 100).toFixed(1) + '%.' : an.iforest.nFlagged + ' rows flagged; no labels available to score them.');
+      const gt = an.evaluation;
+      e('anomalies.scorecard', 'Ground-truth scorecard: each injected incident in the synthetic data and whether the mesh caught it.',
+        'Rows = injected incidents; pink tick = detected by a verified finding (or removed by Sentinel for duplicates).',
+        gt ? 'Recall ' + gt.detected + '/' + gt.total + ' injected incidents; precision of verified incidents ' + (gt.precision * 100).toFixed(0) + '%.' : 'No ground truth for this dataset.');
+    }
+    if (dr && dr.model) {
+      const sig = dr.model.drivers.filter((d) => d.p < 0.05);
+      e('drivers.coef', 'Fixed-effects regression of log ' + tgt + ' on drivers (n = ' + dr.model.n.toLocaleString('en-US') + ', R² ' + dr.model.r2.toFixed(3) + '), controlling for ' + dr.model.dims.join(', ') + ', weekday, season and trend.',
+        'Dot = coefficient (elasticity for log drivers); whisker = 95% CI; pink = significant at p < 0.05.',
+        sig.length ? sig.map((d) => d.name + ' ' + d.beta.toFixed(3)).join(', ') + ' are significant' + (price ? '; units elasticity to price ' + price.unitsElasticity.toFixed(2) : '') + '.' : 'No driver is significant at 5%.');
+      e('drivers.whatif', 'What-if: the model-implied change in the next ' + (fc ? fc.h : 28) + '-day ' + tgt + ' when drivers move.',
+        'Sliders change each driver by ±30%; result = exp(β·ln(1+p)) − 1, range from β ± 1.96·SE.',
+        'Planned inputs (price, promotions, marketing) are known in advance, so the forecast uses their actual values in backtests.');
+      e('drivers.waterfall', 'Change in ' + tgt + ': last 28 days vs the prior 28, split by ' + (dr.attribution ? dr.attribution.primaryDim : 'dimension') + '.',
+        'Bars step from the prior total to the current total; pink = negative contribution.',
+        dr.attribution ? 'Total ' + U.fmtPct(dr.attribution.pct) + ' (' + $(dr.attribution.delta) + '); biggest mover ' + dr.attribution.movers[0].dim + '=' + dr.attribution.movers[0].value + ' ' + $(dr.attribution.movers[0].delta) + (dr.attribution.mix ? '; volume ' + $(dr.attribution.mix.volume) + ', mix ' + $(dr.attribution.mix.mix) + ', rate ' + $(dr.attribution.mix.rate) : '') + '.' : '');
+      if (dr.roi) {
+        const r = dr.roi;
+        e('drivers.roi', 'Marginal ROI of ' + r.driver + ' by ' + r.groupDim + ': incremental ' + tgt + ' from +10% spend (β·ln 1.1·revenue) per incremental dollar, minus 1.',
+          'Bar = ROI (pink = best); grey label = elasticity β with its significance.',
+          r.recommendation ? 'Moving 10% of ' + r.recommendation.from + "'s budget to " + r.recommendation.to + ' adds ' + $(r.recommendation.gain) + '/yr.' : 'Only one group could be fitted.');
+        e('drivers.curve', 'Response curve: annual ' + tgt + ' as ' + r.driver + ' scales from 50% to 150% of today, per ' + r.groupDim + '.',
+          'Each line = a group; curvature = diminishing returns (revenue ∝ spend^β, β < 1); dot = today.',
+          'Every extra dollar returns less; ' + r.groups.slice().sort((a, b) => b.roi - a.roi)[0].group + ' has the steepest curve today.');
+      }
+    }
+    if (sg) e('segments.pca', sg.nEntities + ' ' + sg.entity.join(' × ') + ' entities clustered by k-means (k = ' + sg.k + ') on ' + sg.features.join(', ') + '; shown on the first two principal components.',
+      'Dot = entity; colour = cluster; axes = PC1 (' + (sg.pca.explained[0] * 100).toFixed(0) + '%) and PC2 (' + (sg.pca.explained[1] * 100).toFixed(0) + '%) of variance.',
+      'Silhouette ' + sg.silhouette.toFixed(2) + (sg.silhouette >= 0.25 ? ' (real structure)' : ' (weak structure)') + '; largest segment "' + sg.clusters.slice().sort((a, b) => b.share - a.share)[0].name + '" holds ' + (sg.clusters.slice().sort((a, b) => b.share - a.share)[0].share * 100).toFixed(0) + '% of ' + tgt + '.');
+    if (ln) {
+      const s = ln.summary;
+      e('learning.error', 'Rolling 14-day error of the adaptive pipeline (online re-weighting + drift-triggered retraining) vs a static one, over the last ' + ln.steps.length + ' days replayed one at a time.',
+        'Pink = adaptive; ink = static; dashed lines = Page-Hinkley drift alarms.',
+        'Adaptive WAPE ' + pct2(s.adaptiveWape) + ' vs static ' + pct2(s.staticWape) + (s.afterDriftAdaptive !== null ? '; after the first alarm ' + pct2(s.afterDriftAdaptive) + ' vs ' + pct2(s.afterDriftStatic) : '') + '.');
+      e('learning.weights', 'Ensemble weights over time under fixed-share Hedge (η = 10, α = 0.03).', 'Stacked areas = each model\'s weight; they sum to 100% every day.', 'Final weights: ' + MODELS.map(([id, nm], i) => nm + ' ' + (ln.steps[ln.steps.length - 1].weights[i] * 100).toFixed(0) + '%').join(', ') + '.');
+      e('learning.trust', "Oracle's Bayesian trust: Beta(a, b) updated daily — a + 1 when the 1-step error beats its rolling median, else b + 1.", 'Line = posterior mean a/(a+b); band = 90% credible interval.', 'Trust ended at ' + (s.oracleTrust * 100).toFixed(0) + '% after ' + ln.steps.length + ' days.');
+    }
+    const q = state.quality;
+    e('data.quality', 'Data quality checks Sentinel ran before any model saw the data.', 'Bars = share of rows affected per check; label = what was fixed.',
+      'Quality score ' + q.score + '/100: ' + q.duplicates + ' duplicate rows removed, ' + U.sum(Object.values(q.imputed).map((x) => x.count)) + ' blanks imputed, ' + (q.badTime + q.badTarget) + ' invalid rows dropped.');
+    return { headline, brief, explain: X, synthetic: !!state.dataset.synthetic };
+  }
+
+  /* ======================================================================
+     Conductor — run(): orchestrates the mesh and returns the state (SPEC §7)
+     ====================================================================== */
+  const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  const hooks = { stream: null }; // set once the streaming module is defined
+  const MSG_CAP = 12; // per Hawk pass, dialogue messages for at most this many incidents (the rest are summarised)
+  function evaluateTruth(ctx, quality, incidents, breaks) {
+    const truth = ctx.dataset && ctx.dataset.truth;
+    if (!truth || !truth.length) return null;
+    const dates = ctx.daily.dates, ver = incidents.filter((i) => i.verdict.status === 'verified');
+    const ovl = (i, t) => i.startDate <= t.end && t.start <= i.endDate && !conflict(i.keys, t.keys);
+    const items = truth.map((t) => {
+      let by = null;
+      if (t.type === 'duplicate') { if (quality.duplicateDates[t.start]) by = 'Sentinel removed ' + quality.duplicateDates[t.start] + ' duplicate rows'; }
+      else {
+        if (t.type === 'break') {
+          const b = breaks.find((x) => x.verdict.status === 'verified' && !conflict(x.keys, t.keys) && (Object.keys(t.keys).some((d) => x.keys[d] === t.keys[d]) || related(ctx, x.keys, t.keys)) && Math.abs(U.parseDate(x.date) - U.parseDate(t.start)) <= 7 * DAY);
+          if (b) by = 'Tectonic break ' + b.dim + '=' + b.value + ' at ' + b.date;
+        }
+        const i = ver.find((x) => ovl(x, t));
+        if (!by && i) by = 'incident #' + i.n + ' ' + i.label;
+      }
+      return { id: t.id, type: t.type, label: t.label, start: t.start, end: t.end, detected: !!by, by };
+    });
+    const tp = ver.filter((i) => truth.some((t) => t.type !== 'duplicate' && ovl(i, t))).length;
+    return { items, detected: items.filter((x) => x.detected).length, total: items.length, recall: items.filter((x) => x.detected).length / items.length, precision: ver.length ? tp / ver.length : 0, verified: ver.length, truePositives: tp };
+  }
+  function run(dataset, opts = {}) {
+    const t0 = now(), timings = {};
+    const cfg = U.clone(dataset.config);
+    cfg.assumptions = Object.assign({}, cfg.assumptions || {}, opts.assumptions || {});
+    const bus = new Bus(), audit = makeAudit(opts), AG = bus.agents;
+    const ctx = { dataset, rows: dataset.rows, config: cfg, audit, bus, piiCols: [], opts };
+    const step = (id, fn) => { const t = now(); AG[id].status = 'running'; const r = fn(); AG[id].status = 'done'; timings[id] = (timings[id] || 0) + now() - t; return r; };
+    const say = (from, to, topic, text, data, dialogue) => bus.post({ from, to, topic, text, data, dialogue });
+    const progress = opts.onProgress || (() => {});
+    const nCols = Object.keys(dataset.rows[0] || {}).filter((c) => c[0] !== '_').length;
+    say('conductor', '*', 'data.loaded', 'Conductor: loaded "' + dataset.name + '" — ' + dataset.rows.length.toLocaleString('en-US') + ' rows × ' + nCols + ' columns' + (dataset.synthetic ? ' (synthetic demo data)' : '') + '; target = ' + cfg.target + '. Scheduling 11 specialist agents.');
+    audit.add('Conductor', 'data.loaded', dataset.name + ': ' + dataset.rows.length + ' rows, ' + nCols + ' columns');
+    // 1. data layer
+    progress('Guardian: masking PII');
+    const pii = step('guardian', () => guardianRun(ctx, bus));
+    const quality = step('sentinel', () => sentinelRun(ctx, bus));
+    const prof = step('profiler', () => profilerRun(ctx, bus));
+    ctx.daily = prof.daily;
+    const daily = ctx.daily, n = daily.n;
+    if (n < 35) throw new Error('Need at least 35 days of data; found ' + n + '.');
+    const findings = [], verdicts = [];
+    const judge = (f, v, agent) => {
+      f.id = f.id || 'F' + (findings.length + 1); findings.push(f);
+      const vd = Object.assign({ findingId: f.id, type: f.type, agent, title: f.title }, v);
+      verdicts.push(vd);
+      if (agent && (v.status === 'verified' || v.status === 'rejected')) bus.vote(agent, v.status === 'verified');
+      return vd;
+    };
+    // 2. Oracle baseline, Tectonic, Oracle with interventions (dialogue 3)
+    progress('Oracle: forecasting');
+    const fc0 = step('oracle', () => oracleRun(ctx, bus, []));
+    say('oracle', '*', 'forecast.baseline', 'Oracle: baseline ensemble fold-B WAPE ' + pct2(fc0.ensemble.wapeB) + ' vs seasonal naive ' + pct2(fc0.ensemble.naiveWapeB) + '; regression ' + pct2(fc0.models[3].wapeB) + ', Holt-Winters ' + pct2(fc0.models[2].wapeB) + '.');
+    const tec = step('tectonic', () => tectonicRun(ctx));
+    const bItems = tec.candidates.filter((b) => b.flagged || Math.abs(b.t) > 8);
+    bItems.forEach((b) => {
+      b.findingId = 'F-brk-' + b.dim + '=' + b.value;
+      b.verdict = judge({ id: b.findingId, type: 'break', agent: 'tectonic', title: 'Share break ' + b.dim + '=' + b.value + ' at ' + b.date }, critic.brk(b), 'tectonic');
+    });
+    const vb = bItems.filter((b) => b.verdict.status === 'verified');
+    vb.forEach((b) => { const p = vb.find((a) => a !== b && related(ctx, b.keys, a.keys) && ctx.nest[b.dim] && ctx.nest[b.dim][a.dim]); if (p) b.nestedIn = p.dim + '=' + p.value; });
+    say('tectonic', 'critic', 'breaks.found', 'Tectonic: scanned ' + tec.candidates.length + ' segment shares; ' + bItems.length + ' with |t| > 8, ' + vb.length + ' pass size + persistence' + (vb.length ? ' (' + vb.map((b) => b.dim + '=' + b.value + ' ' + U.fmtPct(b.rel)).join(', ') + ')' : '') + '.');
+    const steps = [];
+    vb.filter((b) => !b.nestedIn).forEach((b) => { if (!steps.some((s) => Math.abs(s.tau - b.tau) <= 7)) steps.push({ tau: b.tau, date: b.date, source: b.dim + '=' + b.value }); });
+    let fc = fc0;
+    if (steps.length) {
+      steps.forEach((s) => { const b = vb.find((x) => x.dim + '=' + x.value === s.source);
+        say('tectonic', 'oracle', 'break.intervention', 'Tectonic → Oracle: structural break in ' + s.source + ' at ' + s.date + ' (' + U.fmtPct(b.rel) + ' share, t = ' + b.t.toFixed(1) + '). Add an intervention variable.', { tau: s.tau }, 3); });
+      fc = step('oracle', () => oracleRun(ctx, bus, steps));
+      say('oracle', 'tectonic', 'break.ack', 'Oracle → Tectonic: added ' + steps.length + ' step dummy(ies) at ' + steps.map((s) => s.date).join(', ') + '. Regression fold-B WAPE ' + pct2(fc0.models[3].wapeB) + ' → ' + pct2(fc.models[3].wapeB) + '; ensemble ' + pct2(fc0.ensemble.wapeB) + ' → ' + pct2(fc.ensemble.wapeB) + '.', null, 3);
+      fc.intervention = { before: { reg: fc0.models[3].wapeB, ens: fc0.ensemble.wapeB }, after: { reg: fc.models[3].wapeB, ens: fc.ensemble.wapeB } };
+    } else {
+      const mx = tec.candidates[0];
+      say('tectonic', 'oracle', 'break.none', 'Tectonic → Oracle: no persistent structural break' + (mx ? ' (strongest candidate ' + mx.dim + '=' + mx.value + ', |t| = ' + Math.abs(mx.t).toFixed(1) + ', share ' + U.fmtPct(mx.rel) + ' — ' + (critic.brk(mx).reason.replace(/^Rejected: /, '')) + ')' : '') + '; no intervention variable needed.', null, 3);
+      say('oracle', 'tectonic', 'break.ack', 'Oracle → Tectonic: keeping the model without step dummies; regression fold-B WAPE ' + pct2(fc.models[3].wapeB) + '.', null, 3);
+    }
+    // 3. Critic leakage screen → Lens (dialogue 6), Lens model
+    progress('Lens: fitting driver model');
+    const yT = ctx.rows.map((r) => r[cfg.target]);
+    const numCols = Object.keys(ctx.rows[0]).filter((c) => c[0] !== '_' && c !== cfg.target && !ctx.piiCols.includes(c) && ctx.rows.every((r) => typeof r[c] === 'number'));
+    const screen = numCols.map((c) => ({ column: c, r: U.corr(ctx.rows.map((r) => r[c]), yT) })).sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
+    const leaks = screen.filter((s) => Math.abs(s.r) > 0.95);
+    const leakDrivers = leaks.filter((s) => cfg.drivers.includes(s.column)).map((s) => s.column);
+    const clean = cfg.drivers.filter((d) => !leakDrivers.includes(d));
+    const drvMax = screen.filter((s) => clean.includes(s.column))[0];
+    say('critic', 'lens', 'leakage.check', 'Critic → Lens: leakage screen vs ' + cfg.target + ': ' + (leaks.length ? leaks.map((s) => s.column + ' |r| = ' + Math.abs(s.r).toFixed(3)).join(', ') + ' exceed 0.95 — must not be used as drivers' : 'no column exceeds |r| = 0.95') + (leakDrivers.length ? '. Drop ' + leakDrivers.join(', ') + ' and refit.' : '; the ' + clean.length + ' configured drivers are clear' + (drvMax ? ' (max |r| = ' + Math.abs(drvMax.r).toFixed(3) + ', ' + drvMax.column + ')' : '') + '.'), { leaks }, 6);
+    let model = null;
+    if (leakDrivers.length) {
+      const m0 = step('lens', () => lensFit(ctx, cfg.drivers));
+      model = step('lens', () => lensFit(ctx, clean));
+      say('lens', 'critic', 'leakage.refit', 'Lens → Critic: dropped ' + leakDrivers.join(', ') + ' and refitted; R² ' + (m0 ? m0.r2.toFixed(3) : 'n/a') + ' → ' + (model ? model.r2.toFixed(3) : 'n/a') + ' (the leaky fit was too good to be true).', null, 6);
+    } else {
+      model = step('lens', () => lensFit(ctx, clean));
+      say('lens', 'critic', 'leakage.ack', 'Lens → Critic: confirmed — ' + (leaks.length ? leaks.map((s) => s.column).join(', ') + ' excluded; ' : '') + 'model fitted on ' + clean.length + ' drivers, n = ' + (model ? model.n.toLocaleString('en-US') : 0) + ', R² ' + (model ? model.r2.toFixed(3) : 'n/a') + '.', null, 6);
+    }
+    const attribution = step('lens', () => lensAttribution(ctx));
+    const roi = step('lens', () => lensROI(ctx, model));
+    if (model) model.drivers.forEach((d) => {
+      d.n = model.n; d.findingId = 'F-drv-' + d.name;
+      d.verdict = judge({ id: d.findingId, type: 'driver', agent: 'lens', title: 'Driver ' + d.name + ' (β ' + d.beta.toFixed(3) + ')' }, critic.driver(d, leakDrivers.includes(d.name)), 'lens');
+    });
+    if (model) say('lens', 'critic', 'drivers.fitted', 'Lens: FE regression on log ' + cfg.target + ', n = ' + model.n.toLocaleString('en-US') + ', R² ' + model.r2.toFixed(3) + '; ' + model.drivers.map((d) => d.name + ' ' + (d.log ? 'elasticity ' : 'β ') + d.beta.toFixed(3) + ' (p ' + fmtP(d.p) + ')').join(', ') + '.');
+    // 4. Hawk passes with Lens explanations and Critic self-correction (dialogues 1, 2, 5)
+    progress('Hawk: scanning for incidents');
+    const prep = step('hawk', () => hawkPrepare(ctx));
+    let thr = 4.0;
+    const passes = [];
+    let incidents = [];
+    for (let pass = 1; pass <= 2; pass++) {
+      incidents = step('hawk', () => hawkIncidents(ctx, prep, hawkFlags(prep, thr)));
+      const nSeries = prep.list.filter((s) => !s.skip).length;
+      say('hawk', '*', 'anomaly.scan', 'Hawk (pass ' + pass + ', z ≥ ' + thr.toFixed(2) + '): scanned ' + nSeries + ' series; ' + incidents.reduce((s, i) => s + i.flags.length, 0) + ' flags merged into ' + incidents.length + ' incidents.');
+      const material = incidents.filter((i) => critic.materiality(i));
+      say('critic', 'hawk', 'anomaly.screen', 'Critic: ' + (incidents.length - material.length) + ' of ' + incidents.length + ' incidents fall below the materiality bar (15% deviation and 0.02% of the metric total); ' + material.length + ' go to Lens for explanation.');
+      let posted = 0;
+      for (const inc of material) {
+        inc.explanation = step('lens', () => lensExplain(ctx, inc, model));
+        const ex = inc.explanation;
+        if (posted < MSG_CAP) {
+          const mt = inc.at[inc.metric] || inc;
+          say('hawk', 'lens', 'anomaly.explain', 'Hawk → Lens: explain incident #' + inc.n + ', ' + inc.label + ', ' + inc.startDate + (inc.endDate !== inc.startDate ? '…' + inc.endDate.slice(5) : '') + ', ' + inc.metric + ' ' + U.fmtPct(mt.rel, 0) + ' vs expected (z = ' + inc.z.toFixed(1) + ').', { incident: inc.id }, 1);
+          say('lens', 'hawk', 'anomaly.explanation', 'Lens → Hawk: #' + inc.n + ' is ' + (ex.children ? spreadText(ex.children) : 'at the finest available scope') + '; ' + (ex.drivers.length ? 'driver shifts: ' + ex.drivers.map((d) => d.name + ' ' + U.fmtPct(d.dev, 0)).join(', ') : 'no driver moved > 20% vs the prior 28 days') + (ex.marketWide && ex.marketWide.all ? '; every ' + ex.marketWide.dim + ' moved the same way' : '') + '.', { incident: inc.id }, 1);
+          say('lens', 'critic', 'anomaly.label', 'Lens → Critic: #' + inc.n + ' ' + (ex.explained ? 'EXPLAINED — drivers predict ' + U.fmtPct(ex.predicted) + ' of the observed ' + U.fmtPct(ex.observed) : 'UNEXPLAINED — drivers predict ' + U.fmtPct(ex.predicted) + ' vs observed ' + U.fmtPct(ex.observed)) + '; type ' + ex.kind + (ex.harmful ? ', harmful' : '') + '.', { incident: inc.id }, 2);
+          posted++;
+        }
+      }
+      if (material.length > posted) say('lens', 'critic', 'anomaly.label', 'Lens → Critic: labelled ' + (material.length - posted) + ' further incidents (' + material.slice(posted).filter((i) => i.explanation.explained).length + ' explained, ' + material.slice(posted).filter((i) => !i.explanation.explained).length + ' unexplained).', null, 2);
+      incidents.forEach((i) => { i.verdict = critic.anomaly(i); i.material = !!critic.materiality(i); });
+      const rej = incidents.filter((i) => i.verdict.status === 'rejected').length, rate = incidents.length ? rej / incidents.length : 0;
+      const verified = incidents.length - rej;
+      const rec = { pass, threshold: thr, incidents: incidents.length, material: material.length, verified, rejected: rej, rejectionRate: rate };
+      passes.push(rec);
+      if (pass === 1) {
+        const nt = U.clamp(rate > 0.5 ? thr + 0.25 : rate < 0.2 ? thr - 0.1 : thr, 3, 6);
+        rec.nextThreshold = nt;
+        say('critic', 'hawk', 'threshold.feedback', 'Critic → Hawk: rejected ' + rej + ' of ' + incidents.length + ' incidents (' + Math.round(rate * 100) + '%) — ' + (rate > 0.5 ? 'above 50%, raise' : rate < 0.2 ? 'below 20%, lower' : 'within 20–50%, keep') + ' the z-threshold ' + thr.toFixed(2) + ' → ' + nt.toFixed(2) + ' and re-scan.', { rate }, 5);
+        say('hawk', 'critic', 'threshold.adapt', 'Hawk → Critic: threshold ' + thr.toFixed(2) + ' → ' + nt.toFixed(2) + '; re-scanning once (self-correction pass 2).', null, 5);
+        thr = nt;
+      } else {
+        say('hawk', 'critic', 'threshold.result', 'Hawk: pass 2 at z ≥ ' + thr.toFixed(2) + ' → ' + incidents.length + ' incidents (pass 1: ' + passes[0].incidents + '), ' + verified + ' verified; rejection rate ' + Math.round(passes[0].rejectionRate * 100) + '% → ' + Math.round(rate * 100) + '%.', null, 5);
+      }
+    }
+    // trust: Critic votes on material incidents only (immaterial noise is screened, not judged)
+    incidents.forEach((i) => {
+      i.findingId = 'F-inc-' + i.id;
+      const f = { id: i.findingId, type: 'anomaly', agent: 'hawk', title: 'Incident #' + i.n + ' ' + i.label + ' ' + i.startDate };
+      judge(f, i.verdict, i.material ? 'hawk' : null);
+      const s = prep.cache[i.metric + '|' + keyStr(i.keys)], a = Math.max(28, i.start - 21), b = Math.min(n - 1, i.end + 7);
+      i.spark = { start: a, dates: daily.dates.slice(a, b + 1), actual: s.y.slice(a, b + 1), expected: s.e.slice(a, b + 1), metric: i.metric };
+    });
+    const verInc = incidents.filter((i) => i.verdict.status === 'verified');
+    say('critic', '*', 'anomaly.verdicts', 'Critic: ' + verInc.length + ' incidents verified' + (verInc.length ? ' (' + verInc.slice(0, 5).map((i) => '#' + i.n + ' ' + i.label).join('; ') + (verInc.length > 5 ? '; …' : '') + ')' : '') + ', ' + (incidents.length - verInc.length) + ' rejected.');
+    // 5. isolation forest + evaluation
+    progress('Hawk: isolation forest');
+    const iff = step('hawk', () => hawkIForest(ctx));
+    let evaluation = null;
+    const hasTruthCol = ctx.rows.length && '_truth' in ctx.rows[0];
+    if (hasTruthCol) {
+      const segTypes = new Set((dataset.truth || []).filter((t) => t.type === 'break' || t.type === 'duplicate').map((t) => t.id));
+      const lab = ctx.rows.map((r) => (r._truth && !segTypes.has(r._truth) ? 1 : 0));
+      if (U.sum(lab) > 0) {
+        const val = ctx.rows.map((r) => Math.abs(r[cfg.target] || 0));
+        const rb = ruleBaseline(ctx.rows, cfg);
+        const fraud = (dataset.truth || []).some((t) => t.type === 'fraud') || dataset.template === 'bank';
+        evaluation = { labelled: true, kind: fraud ? 'fraud' : 'operational', positives: U.sum(lab), model: prf(iff.flagged, lab, val), rules: prf(rb.flag, lab, val), rule: rb.rule };
+      }
+    }
+    const top = iff.order.slice(0, 25).map((i) => {
+      const r = {}; for (const k in ctx.rows[i]) if (k[0] !== '_') r[k] = ctx.rows[i][k];
+      return { score: iff.scores[i], row: r, label: hasTruthCol ? !!ctx.rows[i]._truth : null };
+    });
+    say('hawk', 'critic', 'iforest.done', 'Hawk: isolation forest (' + iff.trees + ' trees, ψ = ' + iff.sample + ', ' + iff.features.length + ' features) flagged ' + iff.nFlagged + ' rows (score ≥ ' + iff.threshold.toFixed(3) + ')' + (evaluation ? '; vs labels precision ' + (evaluation.model.precision * 100).toFixed(1) + '%, recall ' + (evaluation.model.recall * 100).toFixed(1) + '% (rules ' + (evaluation.rules.precision * 100).toFixed(1) + '% / ' + (evaluation.rules.recall * 100).toFixed(1) + '%)' : '') + '.');
+    if (evaluation) judge({ id: 'F-iforest', type: 'anomaly-model', agent: 'hawk', title: 'Isolation forest vs rules' }, evaluation.model.precision > evaluation.rules.precision
+      ? { status: 'verified', reason: 'Precision ' + (evaluation.model.precision * 100).toFixed(1) + '% beats the rule baseline ' + (evaluation.rules.precision * 100).toFixed(1) + '% at recall ' + (evaluation.model.recall * 100).toFixed(1) + '%.' }
+      : { status: 'rejected', reason: 'Precision ' + (evaluation.model.precision * 100).toFixed(1) + '% does not beat the rule baseline ' + (evaluation.rules.precision * 100).toFixed(1) + '%.' }, 'hawk');
+    // 6. Cartographer
+    progress('Cartographer: segmenting');
+    const seg = step('cartographer', () => cartographerRun(ctx));
+    if (seg) {
+      seg.findingId = 'F-seg';
+      seg.verdict = judge({ id: 'F-seg', type: 'segment', agent: 'cartographer', title: seg.k + ' segments of ' + seg.entity.join(' × ') }, critic.segment(seg), 'cartographer');
+      say('cartographer', 'critic', 'segments.found', 'Cartographer: ' + seg.nEntities + ' ' + seg.entity.join(' × ') + ' entities → k = ' + seg.k + ' (silhouette ' + seg.silhouette.toFixed(3) + '): ' + seg.clusters.map((c) => '"' + c.name + '" ' + c.size).join(', ') + '.');
+    }
+    // 7. Critic challenges Oracle (dialogue 4) and checks ROI
+    say('critic', 'oracle', 'forecast.challenge', 'Critic → Oracle: challenge — does the ensemble beat seasonal naive on the honest fold (last ' + fc.h + ' days, never seen in training)?', null, 4);
+    say('oracle', 'critic', 'forecast.answer', 'Oracle → Critic: fold B ensemble WAPE ' + pct2(fc.ensemble.wapeB) + ' vs seasonal naive ' + pct2(fc.ensemble.naiveWapeB) + ' (' + (fc.ensemble.beatsNaive ? (fc.ensemble.improvement * 100).toFixed(1) + '% better' : 'worse — falling back to ' + fc.ensemble.fallback) + '); conformal 90% band covered ' + fc.coverage.covered + '/' + fc.coverage.n + ' days.', null, 4);
+    fc.findingId = 'F-fc';
+    fc.verdict = judge({ id: 'F-fc', type: 'forecast', agent: 'oracle', title: 'Forecast ensemble vs naive' }, critic.forecast(fc), 'oracle');
+    if (roi) roi.groups.forEach((g) => { g.findingId = 'F-roi-' + g.group; g.verdict = judge({ id: g.findingId, type: 'roi', agent: 'lens', title: 'ROI ' + roi.groupDim + '=' + g.group }, critic.roi(g), 'lens'); });
+    if (roi) say('lens', 'strategist', 'roi.ready', 'Lens: ' + roi.driver + ' ROI by ' + roi.groupDim + ' — ' + roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (roi.recommendation ? '; moving 10% from ' + roi.recommendation.from + ' to ' + roi.recommendation.to + ' gains ' + U.fmtMoney(roi.recommendation.gain) + '/yr' : '') + '.');
+    const gt = evaluateTruth(ctx, quality, incidents, bItems);
+    // 8. assemble state; Strategist and Narrator work from it
+    const costCol = ctx.rows[0] && typeof ctx.rows[0].cost === 'number' ? 'cost' : null;
+    let avgDailyCOGS = null;
+    if (costCol) { let s = 0; for (let i = 0; i < ctx.rows.length; i++) if (ctx.rowDay[i] >= n - 28) s += ctx.rows[i].cost; avgDailyCOGS = s / 28; }
+    const state = {
+      version: VERSION,
+      dataset: { name: dataset.name, nRows: dataset.rows.length, nCols, synthetic: !!dataset.synthetic, template: dataset.template || null },
+      config: cfg, schema: prof.schema, pii, quality,
+      daily: { dates: daily.dates, n, overall: daily.overall, drivers: daily.drivers, driverAgg: daily.driverAgg },
+      forecast: fc,
+      anomalies: { flags: incidents.reduce((s, i) => s + i.flags.length, 0), incidents, threshold: thr, passes, iforest: { features: iff.features, nFlagged: iff.nFlagged, threshold: iff.threshold, trees: iff.trees, sample: iff.sample, height: iff.height, top, evaluation }, evaluation: gt },
+      breaks: { items: bItems.map((b) => { const o = Object.assign({}, b); o.shareSmoothed = b.share; delete o.share; return o; }), steps, annualTotal: tec.annualTotal },
+      drivers: { model, attribution, roi, leakage: { screen: screen.slice(0, 12), leaks, dropped: leakDrivers }, annualTarget: U.sum(daily.overall[cfg.target].slice(-28)) * 365 / 28, avgDailyCOGS, horizonTotal: fc.future.total },
+      segments: seg ? Object.assign({}, seg, { Z: undefined }) : null,
+      findings, verdicts, analysesRun: 5,
+    };
+    if (seg) Object.defineProperty(state.segments, 'Z', { value: seg.Z, enumerable: false });
+    // 9. streaming self-improvement (Learning view)
+    progress('Conductor: streaming replay');
+    state.learning = hooks.stream ? step('conductor', () => hooks.stream(state, bus)) : null;
+    state.agents = bus.snapshot();
+    const s = step('strategist', () => strategist(state));
+    state.actions = s.actions; state.impact = s.impact;
+    say('strategist', 'narrator', 'actions.ranked', 'Strategist: ' + s.actions.length + ' actions ranked by impact × confidence; top: ' + s.actions[0].title + ' (' + s.actions[0].impactLabel + '). Total ' + U.fmtMoney(s.impact.total) + '.');
+    state.messages = bus.log;
+    state.agents = bus.snapshot();
+    state.narrative = step('narrator', () => narrator(state));
+    say('narrator', '*', 'brief.ready', 'Narrator: headline — ' + state.narrative.headline);
+    audit.add('Critic', 'verdicts', verdicts.filter((v) => v.status === 'verified').length + ' verified, ' + verdicts.filter((v) => v.status === 'rejected').length + ' rejected, ' + verdicts.filter((v) => v.status === 'review' || v.status === 'note').length + ' review/note');
+    audit.add('Strategist', 'actions', s.actions.length + ' actions; total ' + U.fmtMoney(s.impact.total));
+    audit.add('Narrator', 'brief', state.narrative.headline);
+    audit.add('Conductor', 'run.complete', bus.log.length + ' messages; ' + findings.length + ' findings');
+    state.messages = bus.log;
+    state.agents = bus.snapshot().map((a) => Object.assign(a, { status: a.sent || a.received ? 'done' : 'idle' }));
+    state.audit = audit.slice();
+    timings.total = now() - t0;
+    state.timings = timings;
+    return state;
+  }
+  // Re-run Strategist and Narrator with new assumptions (assumptions editor).
+  function reprice(state, assumptions) {
+    const st = Object.assign({}, state, { config: Object.assign({}, state.config, { assumptions: Object.assign({}, state.config.assumptions, assumptions) }) });
+    const s = strategist(st);
+    st.actions = s.actions; st.impact = s.impact;
+    st.narrative = narrator(st);
+    return st;
+  }
+  function whatif(state, changes) {
+    return whatifCalc(state.drivers && state.drivers.model, changes, state.forecast ? state.forecast.future.total : 0);
+  }
+  // Agent registry: every agent with its role; the LLM narrator is an extension point (SPEC §11).
+  const agents = Object.fromEntries(AGENT_LIST.map(([id, name, role]) => [id, { id, name, role }]));
+  Object.assign(agents.guardian, { run: guardianRun }); Object.assign(agents.sentinel, { run: sentinelRun }); Object.assign(agents.profiler, { run: profilerRun });
+  Object.assign(agents.oracle, { run: oracleRun }); Object.assign(agents.tectonic, { run: tectonicRun }); Object.assign(agents.hawk, { run: hawkIncidents, iforest: hawkIForest });
+  Object.assign(agents.lens, { run: lensFit, explain: lensExplain, attribution: lensAttribution, roi: lensROI }); Object.assign(agents.cartographer, { run: cartographerRun });
+  Object.assign(agents.critic, { rules: critic }); Object.assign(agents.strategist, { run: strategist }); Object.assign(agents.narrator, { run: narrator, llm: null });
+  Object.assign(agents.conductor, { run });
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
+    run, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
-    _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt },
+    _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };
 });

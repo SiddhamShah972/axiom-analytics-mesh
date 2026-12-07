@@ -35,10 +35,10 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Tests for SPEC §10.2 and §10.3 criteria (detection level here; verification-level assertions added in M5).
 
 ## M5 — Critic, dialogues, Strategist, Narrator
-- [ ] Critic rules table (§5) with reasons; trust updates.
-- [ ] All six dialogues of §3.1, including Hawk's threshold self-correction pass and Oracle's intervention variable.
-- [ ] Strategist actions with formula strings (§6); Narrator headline, brief, `explain` for every chart id.
-- [ ] `run()` returns the full state (§7). `tests/smoke.js` prints summary + timings; < 3 s per dataset.
+- [x] Critic rules table (§5) with reasons; trust updates.
+- [x] All six dialogues of §3.1, including Hawk's threshold self-correction pass and Oracle's intervention variable.
+- [x] Strategist actions with formula strings (§6); Narrator headline, brief, `explain` for every chart id.
+- [x] `run()` returns the full state (§7). `tests/smoke.js` prints summary + timings; < 3 s per dataset.
 
 ## M6 — Streaming self-improvement (§4.6)
 - [ ] `stream(state)` static vs adaptive; drift alarms; retraining events.
