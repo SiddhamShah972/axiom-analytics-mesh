@@ -408,7 +408,7 @@
   const RE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const RE_PHONE = /^\+?[\d\s().-]{7,20}$/;
   const isBlank = (v) => v === null || v === undefined || v === '';
-  const isPhone = (s) => { const dg = s.replace(/\D/g, ''); return RE_PHONE.test(s) && dg.length >= 7 && dg.length <= 15 && /[+\s().-]/.test(s); };
+  const isPhone = (s) => { if (/^\d{4}-\d{2}-\d{2}/.test(s)) return false; const dg = s.replace(/\D/g, ''); return RE_PHONE.test(s) && dg.length >= 7 && dg.length <= 15 && /[+\s().-]/.test(s); };
   const isCard = (s) => { const t = s.replace(/[\s-]/g, ''); return /^\d{13,19}$/.test(t); };
   const piiKind = (name, values) => {
     if (PII_NAME.test(name)) return 'name:' + (name.match(PII_NAME)[0].toLowerCase());
@@ -521,9 +521,244 @@
     return { name: name || 'Uploaded CSV', synthetic: false, template: schema.template, rows: applySchema(raw, schema), config: schema.config, truth: null };
   }
 
+  /* ======================================================================
+     Bus, agents and trust
+     ====================================================================== */
+  U.betaInv = (p, a, b) => {
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (U.betaInc(m, a, b) < p) lo = m; else hi = m; }
+    return (lo + hi) / 2;
+  };
+  // Trust = posterior mean of Beta(a, b) with a 90% equal-tailed interval.
+  const trustOf = (t) => ({ a: t.a, b: t.b, mean: t.a / (t.a + t.b), lo: U.betaInv(0.05, t.a, t.b), hi: U.betaInv(0.95, t.a, t.b) });
+
+  const AGENT_LIST = [
+    ['conductor', 'Conductor', 'Orchestrates the mesh: schedules agents, routes dialogues, triggers retraining'],
+    ['guardian', 'Guardian', 'PII detection and masking; hash-chained audit log'],
+    ['sentinel', 'Sentinel', 'Data quality: duplicates, missing values, invalid targets'],
+    ['profiler', 'Profiler', 'Schema, roles and daily aggregates'],
+    ['oracle', 'Oracle', 'Forecasting ensemble with conformal intervals'],
+    ['hawk', 'Hawk', 'Time-series incidents and isolation-forest row anomalies'],
+    ['lens', 'Lens', 'Driver models, change attribution, what-if and ROI'],
+    ['cartographer', 'Cartographer', 'Entity segmentation (k-means, PCA)'],
+    ['tectonic', 'Tectonic', 'Structural breaks in segment shares'],
+    ['critic', 'Critic', 'Verifies every finding; updates agent trust'],
+    ['strategist', 'Strategist', 'Ranks dollar-valued actions'],
+    ['narrator', 'Narrator', 'Headline, executive brief and chart explanations'],
+  ];
+
+  class Bus {
+    constructor() {
+      this.log = []; this.subs = {};
+      this.agents = Object.fromEntries(AGENT_LIST.map(([id, name, role]) =>
+        [id, { id, name, role, trust: { a: 2, b: 1 }, sent: 0, received: 0, status: 'idle', history: [] }]));
+    }
+    post(m) {
+      const msg = { step: this.log.length, from: m.from, to: m.to || '*', topic: m.topic, text: m.text, data: m.data === undefined ? null : m.data };
+      if (m.dialogue) msg.dialogue = m.dialogue;
+      this.log.push(msg);
+      if (this.agents[msg.from]) this.agents[msg.from].sent++;
+      if (msg.to !== '*' && this.agents[msg.to]) this.agents[msg.to].received++;
+      if (msg.to === '*' && this.agents.conductor && msg.from !== 'conductor') this.agents.conductor.received++;
+      (this.subs[msg.topic] || []).forEach((fn) => fn(msg));
+      return msg;
+    }
+    on(topic, fn) { (this.subs[topic] = this.subs[topic] || []).push(fn); }
+    vote(id, ok) { const t = this.agents[id].trust; if (ok) t.a += 1; else t.b += 1; }
+    snapshot() {
+      return Object.values(this.agents).map((a) => ({ id: a.id, name: a.name, role: a.role, trust: trustOf(a.trust), sent: a.sent, received: a.received, status: a.status }));
+    }
+  }
+
+  /* ======================================================================
+     Guardian — PII masking and hash-chained audit log
+     ====================================================================== */
+  const GENESIS = '0'.repeat(64);
+  const auditHash = (e) => U.sha256([e.prev, e.i, e.ts, e.actor, e.action, e.detail].join('|'));
+  function makeAudit(opts) {
+    const log = [];
+    const base = opts && opts.now !== undefined ? opts.now : null;
+    log.add = (actor, action, detail) => {
+      const i = log.length;
+      const ts = new Date(base !== null ? base + i * 1000 : Date.now()).toISOString();
+      const e = { i, ts, actor, action, detail: String(detail), prev: i ? log[i - 1].hash : GENESIS };
+      e.hash = auditHash(e);
+      log.push(e);
+      return e;
+    };
+    return log;
+  }
+  // Returns the first index whose hash or back-link does not verify, or −1 if the chain is intact.
+  function verifyAudit(audit) {
+    for (let i = 0; i < audit.length; i++) {
+      const e = audit[i];
+      if (e.prev !== (i ? audit[i - 1].hash : GENESIS)) return i;
+      if (auditHash(e) !== e.hash) return i;
+    }
+    return -1;
+  }
+  const maskValue = (v) => (isBlank(v) ? v : 'pii_' + U.fnv1a(v));
+  function detectPII(rows) {
+    const cols = rows.length ? Object.keys(rows[0]) : [];
+    const out = [];
+    for (const c of cols) {
+      if (c[0] === '_') continue;
+      const vals = [];
+      for (let i = 0; i < rows.length && vals.length < 200; i++) if (!isBlank(rows[i][c])) vals.push(rows[i][c]);
+      const strVals = vals.filter((v) => typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v) && String(v).length >= 13));
+      const k = piiKind(c, strVals);
+      if (k) out.push({ column: c, reason: k, example: vals.length ? maskValue(vals[0]) : null });
+    }
+    return out;
+  }
+  function guardianRun(ctx, bus) {
+    const pii = detectPII(ctx.rows);
+    const cols = pii.map((p) => p.column);
+    ctx.rows = cols.length ? ctx.rows.map((r) => { const o = Object.assign({}, r); for (const c of cols) o[c] = maskValue(o[c]); return o; }) : ctx.rows;
+    ctx.piiCols = cols;
+    ctx.audit.add('Guardian', 'pii.mask', cols.length ? 'masked ' + cols.length + ' PII column(s): ' + pii.map((p) => p.column + ' [' + p.reason + ']').join(', ') + ' on ' + ctx.rows.length + ' rows' : 'no PII columns detected');
+    bus.post({ from: 'guardian', topic: 'pii.masked', text: cols.length
+      ? 'Guardian: masked ' + cols.length + ' PII column(s) (' + cols.join(', ') + ') with FNV-1a tokens across ' + ctx.rows.length.toLocaleString('en-US') + ' rows; downstream agents see tokens only.'
+      : 'Guardian: no PII detected in ' + Object.keys(ctx.rows[0] || {}).length + ' columns.', data: { columns: cols } });
+    return { columns: pii, maskedRows: ctx.rows.length };
+  }
+
+  /* ======================================================================
+     Sentinel — data quality
+     ====================================================================== */
+  function sentinelRun(ctx, bus) {
+    const cfg = ctx.config, rows0 = ctx.rows, n0 = rows0.length;
+    const cols = Object.keys(rows0[0] || {}).filter((c) => c[0] !== '_');
+    const seen = new Set(), rows = [];
+    let dups = 0;
+    const dupDates = {};
+    for (const r of rows0) {
+      const key = cols.map((c) => (r[c] === null || r[c] === undefined ? '\u0000' : r[c])).join('\u0001');
+      if (seen.has(key)) { dups++; const d = r[cfg.time]; dupDates[d] = (dupDates[d] || 0) + 1; continue; }
+      seen.add(key); rows.push(r);
+    }
+    // invalid time / target
+    let badTime = 0, badTarget = 0, negTarget = 0;
+    const kept = [];
+    for (const r of rows) {
+      if (!r[cfg.time] || !isFinite(U.parseDate(r[cfg.time]))) { badTime++; continue; }
+      const y = r[cfg.target];
+      if (y === null || y === undefined || !isFinite(y)) { badTarget++; continue; }
+      if (y < 0) negTarget++;
+      kept.push(r);
+    }
+    // missing values and median imputation for numeric columns
+    const missing = {}, imputed = {};
+    const numCols = cols.filter((c) => kept.some((r) => typeof r[c] === 'number'));
+    let missCells = 0;
+    for (const c of cols) {
+      let m = 0; for (const r of kept) if (isBlank(r[c])) m++;
+      missing[c] = m; missCells += m;
+    }
+    let out = kept;
+    const toImpute = numCols.filter((c) => missing[c] > 0);
+    if (toImpute.length) {
+      const med = {};
+      for (const c of toImpute) med[c] = U.median(kept.filter((r) => typeof r[c] === 'number').map((r) => r[c]));
+      out = kept.map((r) => {
+        let o = r;
+        for (const c of toImpute) if (isBlank(r[c])) { if (o === r) o = Object.assign({}, r); o[c] = med[c]; }
+        return o;
+      });
+      for (const c of toImpute) imputed[c] = { count: missing[c], value: med[c] };
+    }
+    // extreme outliers in metrics (report only): robust z > 10
+    const outliers = {};
+    for (const m of cfg.metrics) {
+      if (m === '__count') continue;
+      const xs = out.map((r) => r[m]).filter((x) => typeof x === 'number');
+      const md = U.median(xs), s = 1.4826 * U.mad(xs) || 1;
+      outliers[m] = xs.filter((x) => Math.abs(x - md) / s > 10).length;
+    }
+    const cells = Math.max(1, n0 * cols.length);
+    const outShare = U.sum(Object.values(outliers)) / Math.max(1, out.length);
+    const pen = {
+      duplicates: Math.min(25, 500 * dups / Math.max(1, n0)),
+      missing: Math.min(25, 200 * missCells / cells),
+      invalid: Math.min(25, 200 * (badTime + badTarget) / Math.max(1, n0)),
+      outliers: Math.min(25, 50 * outShare),
+    };
+    const score = U.round(100 - U.sum(Object.values(pen)), 1);
+    const q = { rowsIn: n0, rowsOut: out.length, duplicates: dups, duplicateDates: dupDates, badTime, badTarget, negativeTarget: negTarget, missing, imputed, outliers, penalties: pen, score };
+    ctx.rows = out;
+    const fixedTxt = [dups ? 'removed ' + dups + ' exact duplicate rows' + (Object.keys(dupDates).length ? ' (' + Object.entries(dupDates).map(([d, k]) => k + ' on ' + d).join(', ') + ')' : '') : 'no duplicates',
+      toImpute.length ? 'median-imputed ' + toImpute.map((c) => imputed[c].count + ' blank ' + c + ' (→ ' + U.round(imputed[c].value, 2) + ')').join(', ') : 'no missing numerics',
+      badTime + badTarget ? 'dropped ' + (badTime + badTarget) + ' rows with invalid time/target' : null].filter(Boolean).join('; ');
+    ctx.audit.add('Sentinel', 'quality.clean', fixedTxt + '; score ' + score);
+    bus.post({ from: 'sentinel', topic: 'quality.report', text: 'Sentinel: ' + fixedTxt + '. Quality score ' + score + '/100 on ' + out.length.toLocaleString('en-US') + ' rows.', data: { score, duplicates: dups, imputed } });
+    return q;
+  }
+
+  /* ======================================================================
+     Profiler — schema, roles and daily aggregates
+     ====================================================================== */
+  const MEAN_DRIVER = /price|temp|rate|pct|hour|ratio/i;
+  function aggregateDaily(rows, cfg) {
+    const t = cfg.time;
+    let lo = Infinity, hi = -Infinity;
+    for (const r of rows) { const ms = U.parseDate(r[t]); if (ms < lo) lo = ms; if (ms > hi) hi = ms; }
+    const n = rows.length ? Math.round((hi - lo) / DAY) + 1 : 0;
+    const dates = U.range(n).map((i) => U.fmtDate(lo + i * DAY));
+    const z = () => new Array(n).fill(0);
+    const ms = cfg.metrics;
+    const mk = () => Object.fromEntries(ms.map((m) => [m, z()]));
+    const overall = mk(), dims = {}, pairs = {}, drivers = {}, dcount = {};
+    for (const d of cfg.dims) dims[d] = {};
+    const isMean = {};
+    for (const d of cfg.drivers) {
+      drivers[d] = z(); dcount[d] = z();
+      isMean[d] = MEAN_DRIVER.test(d) || rows.every((r) => r[d] === 0 || r[d] === 1 || r[d] === null);
+    }
+    const rowDay = new Int32Array(rows.length);
+    const [pa, pb] = cfg.pairs || [];
+    const add = (o, m, i, v) => { o[m][i] += v; };
+    for (let k = 0; k < rows.length; k++) {
+      const r = rows[k], i = Math.round((U.parseDate(r[t]) - lo) / DAY);
+      rowDay[k] = i;
+      for (const m of ms) {
+        const v = m === '__count' ? 1 : (typeof r[m] === 'number' ? r[m] : 0);
+        add(overall, m, i, v);
+        for (const d of cfg.dims) {
+          const key = String(r[d]);
+          const o = dims[d][key] || (dims[d][key] = mk());
+          add(o, m, i, v);
+        }
+        if (pa) {
+          const key = pa + '=' + r[pa] + '|' + pb + '=' + r[pb];
+          const o = pairs[key] || (pairs[key] = Object.assign({ keys: { [pa]: String(r[pa]), [pb]: String(r[pb]) } }, mk()));
+          add(o, m, i, v);
+        }
+      }
+      for (const d of cfg.drivers) if (typeof r[d] === 'number') { drivers[d][i] += r[d]; dcount[d][i]++; }
+    }
+    for (const d of cfg.drivers) if (isMean[d]) {
+      let last = 0;
+      for (let i = 0; i < n; i++) { if (dcount[d][i]) { drivers[d][i] /= dcount[d][i]; last = drivers[d][i]; } else drivers[d][i] = last; }
+    }
+    return { dates, n, overall, dims, pairs, drivers, driverAgg: Object.fromEntries(cfg.drivers.map((d) => [d, isMean[d] ? 'mean' : 'sum'])), rowDay };
+  }
+  function profilerRun(ctx, bus) {
+    const schema = inferSchema(ctx.rows);
+    const cfg = ctx.config;
+    for (const c of schema.columns) { if (ctx.piiCols.includes(c.name)) c.pii = true; c.role = roleOf(c.name, cfg, c); }
+    const daily = aggregateDaily(ctx.rows, cfg);
+    ctx.rowDay = daily.rowDay;
+    const nPairs = Object.keys(daily.pairs).length;
+    ctx.audit.add('Profiler', 'profile', schema.columns.length + ' columns; ' + daily.n + ' days; ' + cfg.dims.length + ' dims; ' + nPairs + ' pair series');
+    bus.post({ from: 'profiler', topic: 'data.profiled', text: 'Profiler: ' + schema.columns.filter((c) => !c.hidden).length + ' columns typed; time=' + cfg.time + ', target=' + cfg.target + ', ' + cfg.dims.length + ' dims, ' + cfg.drivers.length + ' drivers; ' + daily.n + ' daily points from ' + daily.dates[0] + ' to ' + daily.dates[daily.n - 1] + ' (' + (U.sum(Object.values(daily.dims).map((o) => Object.keys(o).length)) + nPairs + 1) + ' series per metric).', data: { days: daily.n } });
+    return { schema, daily };
+  }
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
+    Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
+    _agents: { guardianRun, sentinelRun, profilerRun },
   };
 });

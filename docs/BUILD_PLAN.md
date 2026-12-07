@@ -15,10 +15,10 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `scripts/export-data.js` → `data/retail.csv`, `data/bank.csv`.
 
 ## M2 — Bus, Guardian, Sentinel, Profiler (§3)
-- [ ] `Bus` with logged messages; agent base with Beta trust.
-- [ ] Guardian masking + hash-chained audit (`verifyAudit(audit)` returns first bad index or -1).
-- [ ] Sentinel: duplicates, imputation, quality score. Test: retail removes exactly 10 duplicates.
-- [ ] Profiler: daily aggregates (overall, dims, pairs, `__count`), driver aggregation.
+- [x] `Bus` with logged messages; agent base with Beta trust.
+- [x] Guardian masking + hash-chained audit (`verifyAudit(audit)` returns first bad index or -1).
+- [x] Sentinel: duplicates, imputation, quality score. Test: retail removes exactly 10 duplicates.
+- [x] Profiler: daily aggregates (overall, dims, pairs, `__count`), driver aggregation.
 
 ## M3 — Statistics core (§4)
 - [ ] OLS (normal equations, Gauss-Jordan inverse, SE/t/p/CI/R²). Test: recovers known coefficients to 1e-6; matches a hand-computed simple regression.
