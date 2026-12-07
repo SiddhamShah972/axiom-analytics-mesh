@@ -4,7 +4,9 @@
 
 AXIOM is a business and data analysis platform built the way a senior analyst at Google or JPMorgan would want one: it cleans and secures data, forecasts, detects anomalies, explains drivers, segments customers, **cross-examines its own findings**, and converts what survives into a ranked action plan with financial impact. It keeps learning as new data streams in.
 
-**Status:** specification complete — build with Claude Code (see [Getting started](#getting-started)).
+**Status:** built. All milestones in [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) are done: 47 unit tests and the Python cross-validator pass, and a full mesh run takes about 0.9 s per demo dataset. Open `app/index.html` through any static server; there is no build step and no backend.
+
+![AXIOM overview on the retail demo](docs/screenshots/overview.jpg)
 
 ---
 
@@ -28,12 +30,37 @@ AXIOM automates the whole loop **and adds a verification layer**: every finding 
 
 ## Demo outcomes (on built-in synthetic data with known ground truth)
 
-Because the demo datasets are generated with injected incidents and fraud, AXIOM can **prove** its value against ground truth:
+The demo datasets are generated with injected incidents and fraud, so AXIOM's findings can be scored against ground truth. Every number below comes from `node tests/smoke.js` and the validator on this repository. All impact figures use editable assumptions, which are visible on the Data view, and the UI labels them as demo data.
 
-- **Retail chain** (8 stores, 5 categories, 540 days, ~21.6k rows): detects a stockout, a POS outage, a pricing error that made sales unprofitable, a duplicated data feed (caught in cleaning), and a competitor-driven 18% structural drop in the West region. Forecast error vs. naive baseline, working capital freed, and marketing ROI by region are quantified.
-- **Bank transactions** (1,500 accounts, 120 days, ~26k transactions): isolation-forest fraud detection vs. a rule baseline, with precision/recall against labelled card-testing, account-takeover and merchant-compromise patterns, plus analyst review hours saved.
+**Retail chain** (8 stores, 5 categories, 540 days, 21,610 rows): 5 of 5 injected incidents caught.
 
-All impact figures use editable, visible assumptions and are labelled as demo data.
+| Injected | What AXIOM found |
+|---|---|
+| Duplicated data feed (C) | Sentinel removed exactly the 10 duplicate rows and imputed 113 blank temperatures (quality 99.7/100) before any model ran. |
+| Stockout, S3 × Electronics (A) | Verified incident: revenue −88.5% vs expected for 6 days. Lens found no driver explanation, so it was routed to Store Ops. |
+| POS outage, S5 (B) | Verified incident: revenue −95.6% across every category for 2 days, routed to IT. |
+| Pricing error, S6 × Apparel (D) | Verified incident: units +179% at half price while gross profit turned negative (−$861 vs +$2,813 expected), routed to Pricing. |
+| Competitor entry, West (E) | Structural break in West's revenue share on 2026-03-09 (injected 03-07): −14.4% share, t = −60, persistent for 108 days, and it also shows in stores S7 and S8. That is **$1.00M/yr at risk**. |
+
+- **Precision.** All verified incidents are real (100%). The Critic rejected 98% of the first pass as immaterial or market-wide, and Hawk raised its threshold from z 4.00 to 4.25 and re-scanned.
+- **Forecast.** The ensemble's error on the held-out 28 days is **1.37% WAPE vs 1.63% for seasonal naive (16% better)**. The 90% conformal band covered 27 of 28 days.
+- **Drivers.** Units elasticity to price is **−1.18** (p = 1e-11), so demand is price-elastic. Marketing elasticity is **+0.058** (p < 1e-45). Marginal marketing ROI is negative in every region (−36% to −51%): each extra dollar of spend returns less than a dollar.
+- **Learning.** Over a 140-day replay, the adaptive pipeline's error is **1.54% vs 1.85% static (17% lower)**. 4 drift alarms fired, one of them 13 days after the injected competitor entry.
+- **Value identified.** **$1.46M**: $1.42M/yr recurring plus $39.5k one-off losses. It includes $87.7k of working capital freed by the better forecast and a marketing reallocation from East to North.
+
+**Bank transactions** (1,500 accounts, 120 days, 26,744 transactions):
+- **Isolation forest:** **precision 77.1%, recall 74.5%**, against 63.2% / 88.4% for a rule baseline (amount > p99, or foreign at night). That is 92 false alerts instead of 214.
+- **Fraud patterns:** card testing (F1), account takeover (F2) and merchant compromise (F3) are all caught as verified incidents. 44 incidents were verified, at 77% incident precision.
+- **Value identified:** $1.28M ($844k/yr plus $435k one-off), including analyst review hours saved.
+- **Forecast:** the ensemble's error is 52.0% vs 81.4% for naive. The series is noisy by design, with fraud spikes.
+
+**Cross-validation** (`python -m axiom_validate`): 34 checks pass and none fail. The OLS coefficients and p-values match statsmodels to about 1e-8. Isolation-forest recall from scikit-learn is 73.6% vs 74.5% from the engine. The Holt-Winters fold-B error is 2.64% in statsmodels vs 2.03% in the engine. DuckDB reproduces the daily totals, duplicates, top movers and segment shares to the cent, and `hashlib` verifies the SHA-256 audit chain. The one informational row is explained in [`docs/DECISIONS.md`](docs/DECISIONS.md) (entry 21).
+
+| | |
+|---|---|
+| ![Agent mesh with message log](docs/screenshots/mesh.jpg) | ![Anomalies with Critic verdicts](docs/screenshots/anomalies.jpg) |
+| ![Drivers: elasticities and live what-if](docs/screenshots/drivers.jpg) | ![Learning: adaptive vs static error](docs/screenshots/learning.jpg) |
+| ![Bank fraud: isolation forest vs rules](docs/screenshots/anomalies-bank.jpg) | ![Overview at 400 px, dark](docs/screenshots/overview-mobile.jpg) |
 
 ## Skills demonstrated
 
@@ -48,25 +75,29 @@ All impact figures use editable, visible assumptions and are labelled as demo da
 
 ## Getting started
 
-1. Open this repository in **Claude Code**.
-2. Paste the kickoff prompt from [`docs/KICKOFF_PROMPT.md`](docs/KICKOFF_PROMPT.md).
-3. Claude Code follows [`CLAUDE.md`](CLAUDE.md) and builds milestone by milestone from [`docs/SPEC.md`](docs/SPEC.md) and [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md).
-
-Once built:
+Requirements: Node 22 or later (the test script uses `node --test` glob patterns). Python 3.10 or later is only needed for the validator.
 
 ```bash
-npm test                      # engine unit tests
-npx serve app                 # open http://localhost:3000
+npm test                      # 47 engine unit tests (node:test, ~5 s)
+node tests/smoke.js           # full mesh run on both demo datasets: summary + timings
+npx serve app                 # open http://localhost:3000 (or: cd app && python3 -m http.server)
+node scripts/export-data.js   # writes data/retail.csv, data/bank.csv, data/engine_results.json
 cd python && pip install -r requirements.txt && python -m axiom_validate   # cross-validation
 ```
 
-## Repository layout (target)
+In the app, choose a dataset (Retail, Bank or Upload CSV), a role (Analyst, Executive or Auditor), and ask questions such as "what if price +5%", "revenue by region" or "why did revenue change". The Data view maps the columns of an uploaded CSV to roles and edits the business assumptions behind every dollar figure.
+
+The project was built with Claude Code from [`CLAUDE.md`](CLAUDE.md), [`docs/SPEC.md`](docs/SPEC.md) and [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md). Design notes are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the judgement calls made along the way are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+## Repository layout
 
 ```
-app/            index.html, engine.js (agents + models), ui.js (views + charts)
-tests/          node:test unit tests for the engine
-python/         axiom_validate — cross-checks against statsmodels / sklearn
-sql/            DuckDB analysis queries mirroring the engine
-data/           exported demo CSVs
-docs/           SPEC.md, BUILD_PLAN.md, KICKOFF_PROMPT.md, ARCHITECTURE.md
+app/            index.html, engine.js (agents + models, runs in Node and the browser), ui.js (views + charts)
+tests/          node:test unit tests, smoke.js (full run + timings)
+python/         axiom_validate: cross-checks against statsmodels / scikit-learn / hashlib / DuckDB
+sql/            analysis.sql: DuckDB queries mirroring the engine's aggregates
+scripts/        export-data.js: demo CSVs + engine_results.json for the validator
+data/           exported demo CSVs and engine results
+docs/           SPEC, BUILD_PLAN, ARCHITECTURE, DECISIONS, KICKOFF_PROMPT, screenshots/
+.github/        CI: npm test, smoke run, data determinism check, Python validator
 ```

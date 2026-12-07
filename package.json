@@ -4,6 +4,7 @@
   "description": "AXIOM — Autonomous Analytics Mesh: 11 specialist agents plus a Conductor that turn business data into verified, dollar-valued decisions.",
   "private": true,
   "license": "MIT",
+  "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test \"tests/**/*.test.js\"",
     "smoke": "node tests/smoke.js",

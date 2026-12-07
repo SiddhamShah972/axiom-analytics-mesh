@@ -780,7 +780,7 @@
       { label: 'Exact duplicates', sub: qy.duplicates ? 'removed' : 'none', value: qy.duplicates / n, display: qy.duplicates.toLocaleString('en-US') },
       { label: 'Blank cells', sub: Object.entries(qy.imputed).map(([k, v]) => k + ' → median ' + U.fmtNum(v.value)).join('; ') || 'none', value: miss / n, display: miss.toLocaleString('en-US') },
       { label: 'Invalid time / target', sub: qy.badTime + qy.badTarget ? 'dropped' : 'none', value: (qy.badTime + qy.badTarget) / n, display: String(qy.badTime + qy.badTarget) },
-      { label: 'Outliers (>5 MAD)', sub: 'kept, flagged for Hawk', value: U.sum(Object.values(qy.outliers)) / n, display: String(U.sum(Object.values(qy.outliers))) },
+      { label: 'Outliers (robust z > 10)', sub: 'kept, flagged for Hawk', value: U.sum(Object.values(qy.outliers)) / n, display: String(U.sum(Object.values(qy.outliers))) },
     ];
     return barRows(rows.map((r) => Object.assign(r, { display: r.display + ' · ' + pctAbs(r.value, 2) })), Math.max(0.01, ...rows.map((r) => r.value))) + note(qy.rowsIn.toLocaleString('en-US') + ' rows in → ' + qy.rowsOut.toLocaleString('en-US') + ' rows out.');
   }

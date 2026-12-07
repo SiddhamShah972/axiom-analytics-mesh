@@ -62,6 +62,6 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] GitHub Actions workflow: `npm test` + Python validator.
 
 ## M10 — Polish & docs
-- [ ] `docs/ARCHITECTURE.md` (diagram, agent contracts, message topics, model choices and why).
-- [ ] README: replace "Demo outcomes" text with the real numbers from `tests/smoke.js`; add screenshots.
-- [ ] Walk SPEC §10 end to end and fix gaps.
+- [x] `docs/ARCHITECTURE.md` (diagram, agent contracts, message topics, model choices and why).
+- [x] README: replace "Demo outcomes" text with the real numbers from `tests/smoke.js`; add screenshots.
+- [x] Walk SPEC §10 end to end and fix gaps.
