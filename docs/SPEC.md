@@ -311,3 +311,71 @@ Prints a pass/fail table; exit code 1 on failure. `requirements.txt`: pandas, nu
 ## 11. Out of scope (v1) / extension points
 
 Server-side connectors (Snowflake, BigQuery), multi-user collaboration, LLM narrator (interface stubbed in `agents.narrator.llm`), scheduled runs and alerting.
+
+---
+
+## 12. v1.1 — from insights to decisions
+
+Source: `docs/V1.1_IMPROVEMENTS.md` (Dec 7, 2026). v1.1 builds its five recommended priorities as milestones M11–M15. Every v1.0 rule still holds: static app, no network calls, seeded randomness, every number computed from the data, assumptions editable and visible. New engine functions are pure and exported on `AXIOM`. New views are hash-routed like the others.
+
+### 12.1 M11 — Scenario builder, Monte Carlo, tornado, optimiser, goal-seek (`#decide`)
+
+**Economic model** (horizon h = Oracle's horizon, normally 28 days):
+- F = Oracle's forecast total for the next h days (the base revenue or target).
+- For each Lens driver d with a change c_d: multiplier M = Π exp(β_d·ln(1 + c_d)) for log drivers and Π exp(β_d·Δ_d) for raw drivers. Market shock s, cost inflation k.
+- Revenue R = F · M · (1 + s).
+- If a gross-profit metric exists: base margin m₀ = GP / revenue over the last 28 days; units factor u = M(1 + s)/(1 + c_price) when a price driver exists, else M(1 + s); COGS = F(1 − m₀)·u·(1 + k); GP = R − COGS.
+- If a spend driver exists: S₀ = its total over the last h days, S = S₀(1 + c_spend). Contribution = GP − S (or R − S without GP).
+- Datasets without drivers (bank) offer the shock only, and the KPI is the target.
+
+**Scenarios.** Base (all inputs 0), downside (s = −q, k = +3%) and upside (s = +q), where q is Oracle's conformal band half-width; all inputs editable, compared side by side on revenue, gross profit, spend, contribution and risk.
+
+**Monte Carlo** (N = 10,000, seeded): each simulation draws (a) β_d ~ N(β_d, SE_d) for changed drivers and (b) an h-day path of relative forecast errors by stationary block bootstrap (mean block 7) from the ensemble's backtest residuals on folds A and B. Reports per scenario: mean, P5/P25/P50/P75/P95 of revenue, gross profit and contribution; P(revenue ≥ target), where the target defaults to the last h days' actual and is editable; downside risk = P5 − P50; a daily fan of cumulative revenue percentiles.
+
+**Tornado.** For the selected scenario's KPI (contribution, else revenue), vary one input at a time between low and high (each driver ±10 pts, shock ±q, cost ±3 pts, each changed driver's β at its 95% CI ends, forecast at the Monte Carlo P5/P95); bars sorted by swing.
+
+**Optimiser.** Allocate a marketing budget B (default: current total) across ROI groups g to maximise Σ m_g R_g((S_g/S₀_g)^β_g − 1) − (S_g − S₀_g), subject to Σ S_g = B and S_g ∈ [0.5, 1.5]·S₀_g (the range the response curves are drawn over). Solved by the Lagrange condition m_g R_g β_g S_g^(β_g−1) / S₀_g^β_g = 1 + λ with bisection on λ. Also reports the unconstrained-budget optimum (λ = 0).
+
+**Goal-seek.** Bisection on one lever in [−30%, +30%] until the KPI reaches a target; reports "not reachable within ±30%" otherwise.
+
+### 12.2 M12 — KPI driver tree with root-cause tracing (`#tree`)
+
+- **Tree.** Built from the config: Target = Volume × Average value, where Volume is a units metric when one exists (Average = target / units, e.g. average price), else the row count (Average = target per row). Volume = Rows × Volume per row when Volume is units. Rows = Active entities × Rows per entity when the entity is a single column (bank: accounts).
+- **Windows.** Current = last 28 days; comparison = prior 28 days (default), the same 28 days a year earlier (when n ≥ 393), or any two date ranges.
+- **Decomposition.** LMDI-I (Ang 2004): for V = Π x_k, ΔV = Σ_k L(V₁, V₀)·ln(x_k1 / x_k0) with the logarithmic mean L(a, b) = (a − b)/(ln a − ln b). Exact and additive. A segment present in only one window contributes its whole change to Volume.
+- **Root cause.** For each dimension, ΔV = Σ_v ΔV_v and each ΔV_v is split by LMDI into factor effects. Cells (value × factor) are ranked by |effect|, with shares of ΔV. The dimension whose top cell explains the most leads; the top cell is drilled one level further through the dimension pairs. Output sentences use the real numbers, e.g. "Revenue −4.2% (−$92k): 80% from region=West volume, 20% from category=Apparel average price".
+
+### 12.3 M13 — Profit surface and 3D column map, each with a 2D version and a guided tour
+
+- **Rendering.** A small canvas 3D projector (perspective, painter's algorithm, Lambert shading), no library (see DECISIONS). Pure projection maths lives in the engine (`AXIOM.geo3d`) so Node can test it.
+- **Readability rules.** Each 3D card opens at a fixed best angle; a **Tour** button steps through three stops with one generated sentence each; free rotation is off until the user turns it on; no camera animation under `prefers-reduced-motion`; a one-click **2D** toggle; the canvas has a text summary (`role="img"`, `aria-label`).
+- **Profit surface.** 25 × 25 grid over price −20…+20% and spend −50…+50%; height = contribution over h days from the M11 model; the current position (0, 0) and the best point are marked; the region outside the observed range of price and spend variation is labelled as extrapolation. 2D version: heatmap with the same markers.
+- **3D column map.** One column per entity of the group hierarchy (retail: stores in their regions), height = last 28 days' target, colour = growth vs the prior 28 days on a diverging scale. Compass layout when the group values are compass points; a grid otherwise, labelled "schematic layout, not geography". 2D version: tile grid with values.
+
+### 12.4 M14 — Insight scoring, "Now what" cards, closed-loop tracking
+
+- **Score** = impact $ × confidence × urgency × controllability. Urgency = 1 when the evidence is still active at the end of the data (recurring value, persistent break, incident ending in the last 7 days), else 0.5^(days since it ended / 30). Controllability comes from an editable table by action kind. Actions are ranked by score; the Executive role sees the top 5.
+- **Now-what card**: finding, why it matters, recommended action, owner, deadline (data end + 7, 14 or 30 days for urgency ≥ 0.8, ≥ 0.4, else), expected value, and cost of delay (recurring value ÷ 52 per week; an incident still running: its recent daily loss × 7; a finished one-off: none quantified).
+- **Flag reasons.** Every isolation-forest flag lists, in plain words, the features that made it unusual (feature value percentiles and category frequencies).
+- **Closed loop** (`AXIOM.measure`): for an action or event on segment keys at a date, estimate its effect on the target with (a) difference-in-differences on the daily log ratio of treated to control segments (Newey–West SE, lag 7) and (b) synthetic control (Abadie, Diamond & Hainmueller 2010): simplex-constrained weights on control segments fitted on the pre-period, effect = post-period gap ÷ counterfactual, with an in-space placebo p-value. A **decision log** records what was decided, on what evidence, by whom, and the measured outcome; a measured outcome on a logged action updates the recommending agent's trust (success when the effect has the intended sign with p < 0.05). The log is kept in memory and exported or imported as JSON.
+
+### 12.5 M15 — Lineage, data contracts, reconciliation, run IDs
+
+- **Metric definitions.** One definition per metric (e.g. "revenue: Σ revenue over rows after Sentinel deduplication and imputation, USD"), used by every chart label and tooltip.
+- **Data contract** per column: type, required, valid range, maximum null share; templates define them for the demos, uploads infer one that can be exported and reused. Checks: required columns, null share, out-of-range share, duplicate share, freshness when a maximum age is set. Status green / amber / red; every chart shows the badge for the columns it uses.
+- **Reconciliation** before publishing: rows in = rows out + duplicates removed; Σ target raw − Σ target of removed duplicates = Σ target clean; Σ daily = Σ clean; every dimension sums to the total; an optional user-entered control total within 0.5%. A failure shows a red "not reconciled" banner on the overview.
+- **Lineage.** `state.lineage[figureId]` = chain of source (dataset, rows, input hash) → cleaning steps → model (agent, method, parameters) → assumptions → formula and value, for every KPI tile, action value, scenario output and tree root. Clicking a figure opens its chain.
+- **Run ID** = SHA-256 of the engine version, input hash, config and assumptions; identical inputs give identical IDs. **Assumptions register**: every assumption with value, default, unit, whether edited, and the figures that use it.
+
+### 12.6 v1.1 acceptance criteria
+
+1. **Scenarios.** With all inputs 0, scenario revenue equals Oracle's forecast total (1e-9). With uncertainty switched off, every Monte Carlo draw equals the deterministic result. The same seed gives identical simulations. The base median is within 1% of the deterministic value. Tornado bars are sorted by swing. The optimiser equalises marginal returns across interior groups (1e-6), keeps the budget, and beats both the current allocation and the 10% heuristic. Goal-seek reaches its target within 0.1%.
+2. **Driver tree.** Factor effects sum exactly to each node's change (1e-9) and segment effects to the total. On a constructed dataset with one store's price cut, that store's average price is the top root cause. DuckDB reproduces the window totals.
+3. **3D.** Both 3D cards render without console errors at 400/720/1280 px, light and dark; the 2D toggle and the tour work; the surface's (0, 0) equals the M11 base contribution and its best point is no worse than any grid point.
+4. **Actionability.** Scores follow the formula; the Executive role shows the top 5; every card has all seven fields. Synthetic control recovers the injected West competitor effect within 5 percentage points, with placebo p ≤ 0.1. A measured success raises the recommending agent's trust.
+5. **Trust.** Reconciliation passes on both demos and fails visibly when a control total is wrong; every KPI tile and action value has a lineage chain; identical inputs give identical run IDs and any assumption edit changes it.
+6. v1.0 criteria still pass; full mesh run still < 3 s per dataset; `npm test` < 30 s.
+
+### 12.7 v1.1 backlog (not in M11–M15)
+
+Problem framing screen and playbook templates; uplift models; Bayesian marketing mix model; hierarchical forecast reconciliation; churn and time-to-event models; decision tree with expected value; globe, 3D segment space, 3D Monte Carlo fan and 3D agent network; story mode and "Explain like I'm the CFO"; one-pager and slide exports; comments, @mentions and approvals; separate CEO / CFO / operations / risk views.

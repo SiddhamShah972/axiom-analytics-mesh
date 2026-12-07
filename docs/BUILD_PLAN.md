@@ -65,3 +65,29 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `docs/ARCHITECTURE.md` (diagram, agent contracts, message topics, model choices and why).
 - [x] README: replace "Demo outcomes" text with the real numbers from `tests/smoke.js`; add screenshots.
 - [x] Walk SPEC §10 end to end and fix gaps.
+
+## M11 — Decision support (SPEC §12.1)
+- [ ] Engine: economic scenario model, presets, Monte Carlo with block-bootstrap residuals, tornado, budget optimiser, goal-seek; Oracle exposes fold-A/B residuals.
+- [ ] Tests for SPEC §12.6.1.
+- [ ] `#decide` view: scenario columns, fan chart, tornado, optimiser table, goal-seek; explanation lines; Ask intents.
+
+## M12 — KPI driver tree (SPEC §12.2)
+- [ ] Engine: tree from config, LMDI-I decomposition, segment root-cause ranking with drill-down, window options.
+- [ ] Tests for SPEC §12.6.2; DuckDB window totals in the validator.
+- [ ] `#tree` view with window picker and root-cause sentences; Ask "why did … fall/rise".
+
+## M13 — 3D visuals with 2D versions (SPEC §12.3)
+- [ ] `AXIOM.geo3d` projection maths + tests; canvas renderer in the UI.
+- [ ] Profit surface and 3D column map, each with 2D toggle, tour and text summary.
+- [ ] Tests for SPEC §12.6.3; view matrix without console errors.
+
+## M14 — Insight scoring and closed loop (SPEC §12.4)
+- [ ] Scores, urgency, controllability assumptions; Now-what cards; Executive top 5.
+- [ ] Isolation-forest flag reasons.
+- [ ] `AXIOM.measure`: DiD + synthetic control with placebo; decision log with JSON export/import; trust update.
+- [ ] Tests for SPEC §12.6.4.
+
+## M15 — Lineage and data health (SPEC §12.5)
+- [ ] Metric definitions, data contracts and badges, reconciliation gate.
+- [ ] Lineage chains, run ID, assumptions register; lineage drawer in the UI.
+- [ ] Tests for SPEC §12.6.5; README and ARCHITECTURE updated with v1.1 numbers.
