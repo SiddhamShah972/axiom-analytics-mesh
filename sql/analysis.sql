@@ -1,0 +1,39 @@
+-- AXIOM SQL cross-checks (DuckDB). Run by python -m axiom_validate, which fills the {placeholders}
+-- per dataset and compares every result with data/engine_results.json.
+--   {csv}    path to data/<dataset>.csv        {cols}   the non-ground-truth columns (quoted, comma-separated)
+--   {time}   time column                         {target} target column
+--   {dim}    a dimension column                  {prior_start} {current_start} {end}  attribution windows
+
+-- name: duplicates
+-- Exact duplicate rows across every column except hidden ground-truth columns (prefix "_").
+SELECT (SELECT COUNT(*) FROM read_csv_auto('{csv}', all_varchar = true))
+     - (SELECT COUNT(*) FROM (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true))) AS duplicates;
+
+-- name: daily_totals
+-- Daily target totals after removing exact duplicates (what Sentinel hands to every agent).
+WITH clean AS (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true))
+SELECT CAST({time} AS DATE) AS day, SUM(CAST({target} AS DOUBLE)) AS total, COUNT(*) AS n_rows
+FROM clean
+WHERE {target} IS NOT NULL
+GROUP BY 1
+ORDER BY 1;
+
+-- name: top_movers
+-- Target by value of one dimension: the 28 days before the last 28, and the last 28.
+WITH clean AS (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true))
+SELECT {dim} AS value,
+       SUM(CASE WHEN CAST({time} AS DATE) >= DATE '{prior_start}' AND CAST({time} AS DATE) < DATE '{current_start}' THEN CAST({target} AS DOUBLE) ELSE 0 END) AS prior,
+       SUM(CASE WHEN CAST({time} AS DATE) >= DATE '{current_start}' AND CAST({time} AS DATE) <= DATE '{end}' THEN CAST({target} AS DOUBLE) ELSE 0 END) AS current,
+       current - prior AS delta
+FROM clean
+GROUP BY 1
+ORDER BY ABS(delta) DESC;
+
+-- name: segment_shares
+-- Share of the full-period target held by each value of a dimension.
+WITH clean AS (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true))
+SELECT {dim} AS value, SUM(CAST({target} AS DOUBLE)) AS total,
+       SUM(CAST({target} AS DOUBLE)) / SUM(SUM(CAST({target} AS DOUBLE))) OVER () AS share
+FROM clean
+GROUP BY 1
+ORDER BY total DESC;

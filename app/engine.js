@@ -790,8 +790,10 @@
     return M.map((r) => Array.from(r.slice(n)));
   };
 
-  // OLS via normal equations with a tiny ridge (1e-8·trace/k) for stability.
-  // X: array of rows (arrays); y: array; opts.weights for WLS; opts.names.
+  // OLS via normal equations, equilibrated (X'X scaled to unit diagonal) before Gauss–Jordan inversion.
+  // No ridge unless the system is singular (then 1e-10 on the scaled diagonal), so estimates match
+  // textbook OLS even when a driver is nearly collinear with fixed effects.
+  // X: array of rows (arrays); y: array; opts.weights for WLS; opts.ridge forces a ridge; opts.names.
   stats.ols = function (X, y, opts = {}) {
     const n = X.length, k = X[0].length, w = opts.weights;
     const XtX = U.range(k).map(() => new Float64Array(k)), Xty = new Float64Array(k);
@@ -807,11 +809,13 @@
       }
     }
     for (let a = 0; a < k; a++) for (let b = 0; b < a; b++) XtX[a][b] = XtX[b][a];
-    let tr = 0; for (let a = 0; a < k; a++) tr += XtX[a][a];
-    const lam = opts.ridge === undefined ? 1e-8 * tr / k : opts.ridge;
-    const A = XtX.map((r, a) => { const c = Array.from(r); c[a] += lam; return c; });
-    const inv = stats.invert(A);
-    if (!inv) return null;
+    const D = XtX.map((r, a) => (r[a] > 0 ? 1 / Math.sqrt(r[a]) : 1));
+    const scaled = (lam) => XtX.map((r, a) => Array.from(r, (v, b) => v * D[a] * D[b] + (a === b ? lam : 0)));
+    let invS = stats.invert(scaled(opts.ridge || 0));
+    if (invS && opts.ridge === undefined && !invS.every((r, a) => isFinite(r[a]) && r[a] > 0)) invS = null;
+    if (!invS && opts.ridge === undefined) invS = stats.invert(scaled(1e-10));
+    if (!invS) return null;
+    const inv = invS.map((r, a) => r.map((v, b) => v * D[a] * D[b]));
     const beta = inv.map((r) => { let s = 0; for (let b = 0; b < k; b++) s += r[b] * Xty[b]; return s; });
     let ssr = 0, sst = 0; const ybar = swy / sw;
     const fitted = new Float64Array(n);
@@ -2097,9 +2101,10 @@
     const iff = step('hawk', () => hawkIForest(ctx));
     let evaluation = null;
     const hasTruthCol = ctx.rows.length && '_truth' in ctx.rows[0];
+    // row labels exclude segment-level truths (breaks, duplicate feeds) that no single row can show
+    const segTypes = new Set((dataset.truth || []).filter((t) => t.type === 'break' || t.type === 'duplicate').map((t) => t.id));
+    const lab = hasTruthCol ? ctx.rows.map((r) => (r._truth && !segTypes.has(r._truth) ? 1 : 0)) : null;
     if (hasTruthCol) {
-      const segTypes = new Set((dataset.truth || []).filter((t) => t.type === 'break' || t.type === 'duplicate').map((t) => t.id));
-      const lab = ctx.rows.map((r) => (r._truth && !segTypes.has(r._truth) ? 1 : 0));
       if (U.sum(lab) > 0) {
         const val = ctx.rows.map((r) => Math.abs(r[cfg.target] || 0));
         const rb = ruleBaseline(ctx.rows, cfg);
@@ -2109,7 +2114,7 @@
     }
     const top = iff.order.slice(0, 25).map((i) => {
       const r = {}; for (const k in ctx.rows[i]) if (k[0] !== '_') r[k] = ctx.rows[i][k];
-      return { score: iff.scores[i], row: r, label: hasTruthCol ? !!ctx.rows[i]._truth : null };
+      return { score: iff.scores[i], row: r, label: lab ? lab[i] === 1 : null };
     });
     say('hawk', 'critic', 'iforest.done', 'Hawk: isolation forest (' + iff.trees + ' trees, ψ = ' + iff.sample + ', ' + iff.features.length + ' features) flagged ' + iff.nFlagged + ' rows (score ≥ ' + iff.threshold.toFixed(3) + ')' + (evaluation ? '; vs labels precision ' + (evaluation.model.precision * 100).toFixed(1) + '%, recall ' + (evaluation.model.recall * 100).toFixed(1) + '% (rules ' + (evaluation.rules.precision * 100).toFixed(1) + '% / ' + (evaluation.rules.recall * 100).toFixed(1) + '%)' : '') + '.');
     if (evaluation) judge({ id: 'F-iforest', type: 'anomaly-model', agent: 'hawk', title: 'Isolation forest vs rules' }, evaluation.model.precision > evaluation.rules.precision
@@ -2144,7 +2149,7 @@
       anomalies: { flags: incidents.reduce((s, i) => s + i.flags.length, 0), incidents, threshold: thr, passes, iforest: { features: iff.features, nFlagged: iff.nFlagged, threshold: iff.threshold, trees: iff.trees, sample: iff.sample, height: iff.height, top, evaluation }, evaluation: gt },
       breaks: { items: bItems.map((b) => { const o = Object.assign({}, b); o.shareSmoothed = b.share; delete o.share; return o; }), steps, annualTotal: tec.annualTotal },
       drivers: { model, attribution, roi, leakage: { screen: screen.slice(0, 12), leaks, dropped: leakDrivers }, annualTarget: U.sum(daily.overall[cfg.target].slice(-28)) * 365 / 28, avgDailyCOGS, horizonTotal: fc.future.total },
-      segments: seg ? Object.assign({}, seg, { Z: undefined }) : null,
+      segments: seg ? Object.assign({}, seg, { Z: opts.keepZ ? seg.Z : undefined }) : null,
       findings, verdicts, analysesRun: 5,
       breakdown: Object.fromEntries(cfg.metrics.map((m) => [m, Object.fromEntries(cfg.dims.map((d) => [d, Object.entries(daily.dims[d]).map(([v, o]) => {
         const c = U.sum(o[m].slice(-28)), p = U.sum(o[m].slice(-56, -28)); return { value: v, current: c, prior: p, pct: p ? c / p - 1 : 0 };

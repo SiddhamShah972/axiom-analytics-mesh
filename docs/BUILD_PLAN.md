@@ -56,10 +56,10 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Escape all data-derived text. No console errors at 400/720/1280 px, light/dark.
 
 ## M9 — Validation layer (§9)
-- [ ] `scripts/export-data.js` also writes `data/engine_results.json`.
-- [ ] `python/axiom_validate/__main__.py` checks + `requirements.txt`.
-- [ ] `sql/analysis.sql` DuckDB queries; validator runs them.
-- [ ] GitHub Actions workflow: `npm test` + Python validator.
+- [x] `scripts/export-data.js` also writes `data/engine_results.json`.
+- [x] `python/axiom_validate/__main__.py` checks + `requirements.txt`.
+- [x] `sql/analysis.sql` DuckDB queries; validator runs them.
+- [x] GitHub Actions workflow: `npm test` + Python validator.
 
 ## M10 — Polish & docs
 - [ ] `docs/ARCHITECTURE.md` (diagram, agent contracts, message topics, model choices and why).
