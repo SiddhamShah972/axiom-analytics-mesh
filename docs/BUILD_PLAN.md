@@ -41,8 +41,8 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] `run()` returns the full state (§7). `tests/smoke.js` prints summary + timings; < 3 s per dataset.
 
 ## M6 — Streaming self-improvement (§4.6)
-- [ ] `stream(state)` static vs adaptive; drift alarms; retraining events.
-- [ ] Test: SPEC §10.4.
+- [x] `stream(state)` static vs adaptive; drift alarms; retraining events.
+- [x] Test: SPEC §10.4.
 
 ## M7 — UI shell & overview (§8)
 - [ ] Styles per §8.1 (light/dark, responsive), top bar, hash router, role switch, progress state, Ask box.

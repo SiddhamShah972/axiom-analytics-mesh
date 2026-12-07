@@ -2188,11 +2188,85 @@
   Object.assign(agents.critic, { rules: critic }); Object.assign(agents.strategist, { run: strategist }); Object.assign(agents.narrator, { run: narrator, llm: null });
   Object.assign(agents.conductor, { run });
 
+  /* ======================================================================
+     Streaming self-improvement (SPEC §4.6)
+     Replays the last streamDays days one at a time: a static pipeline (weights and
+     coefficients frozen at stream start) vs an adaptive one (fixed-share Hedge,
+     Page-Hinkley drift detection, drift-triggered retraining).
+     ====================================================================== */
+  function stream(state, bus) {
+    const cfg = state.config, d = state.daily, y = d.overall[cfg.target], n = d.n;
+    const L = Math.min(cfg.streamDays || 140, n - 56);
+    if (L < 14) return null;
+    const S = n - L;
+    const D = regDesign(d, cfg, [], n, null); // no future-known break dates: drift must be discovered
+    // initial weights from an honest backtest just before the stream starts
+    const h0 = Math.min(28, Math.floor(S / 5));
+    const pre = modelForecasts(y, D, S - h0, h0);
+    const w0 = weightsFrom(MODELS.map(([id]) => stats.wape(y.slice(S - h0, S), pre.f[id])));
+    const hwS = stats.hwGrid(y.slice(0, S)), regS = fitReg(y, D, S);
+    let hwA = stats.hwGrid(y.slice(0, S)), regA = fitReg(y, D, S);
+    const hedge = stats.fixedShare(4, 10, 0.03, w0), ph = stats.pageHinkley(0.005, 0.2);
+    let recency = false;
+    const trust = bus ? bus.agents.oracle.trust : { a: 2, b: 1 };
+    const apes = [], steps = [], alarms = [];
+    const hwPred = (f) => f.l + f.phi * f.b + f.s[f.n % f.m];
+    const halfLife = 60;
+    const refit = (t) => {
+      const wts = recency ? U.range(t).map((i) => Math.pow(0.5, (t - 1 - i) / halfLife)) : undefined;
+      regA = fitReg(y, D, t, wts);
+    };
+    for (let t = S; t < n; t++) {
+      const yt = y[t], dw = U.mean([1, 2, 3, 4].map((k) => y[t - 7 * k]));
+      const fS = [y[t - 7], dw, hwPred(hwS), regS.predict(t)];
+      const fA = [y[t - 7], dw, hwPred(hwA), regA.predict(t)];
+      const wA = hedge.w;
+      const ensA = U.sum(fA.map((v, i) => v * wA[i])), ensS = U.sum(fS.map((v, i) => v * w0[i]));
+      const apeA = Math.abs(yt - ensA) / Math.max(1e-9, Math.abs(yt)), apeS = Math.abs(yt - ensS) / Math.max(1e-9, Math.abs(yt));
+      const events = [];
+      // Oracle trust: a+1 if today's error beats its rolling median, else b+1
+      const med = apes.length ? U.median(apes.slice(-28)) : apeA;
+      if (apes.length) { if (apeA < med) trust.a += 1; else trust.b += 1; }
+      apes.push(apeA);
+      // learn: Hedge on APE, Page-Hinkley on the signed relative error
+      hedge.update(fA.map((v) => Math.min(1, Math.abs(yt - v) / Math.max(1e-9, Math.abs(yt)))));
+      // Page-Hinkley watches the structural (regression) model: it is the component retrained on alarm,
+      // while the ensemble's own error is already self-correcting through Hedge.
+      const alarm = ph.update((yt - fA[3]) / Math.max(1e-9, Math.abs(fA[3])));
+      stats.hwStep(hwS, yt); stats.hwStep(hwA, yt);
+      const k = t - S + 1;
+      if (alarm) {
+        alarms.push({ t, date: d.dates[t], dir: alarm });
+        recency = true; refit(t + 1);
+        hwA = stats.hwGrid(y.slice(0, t + 1));
+        events.push('drift ' + alarm + ' → retrain (recency-weighted regression, Holt-Winters re-grid)');
+        if (bus && alarms.length <= 5) bus.post({ from: 'conductor', to: 'oracle', topic: 'drift.detected', text: 'Conductor → Oracle: Page-Hinkley drift alarm on ' + d.dates[t] + ' (' + (alarm === 'down' ? 'actuals running below' : 'actuals running above') + ' forecast; 14-day error ' + pct2(U.mean(apes.slice(-14))) + '). Retrain: regression with ' + halfLife + '-day half-life weights, Holt-Winters re-grid (α ' + hwA.alpha + ', β ' + hwA.beta + ', γ ' + hwA.gamma + ').', data: { t } });
+      } else if (k % 7 === 0) { refit(t + 1); }
+      steps.push({ t, date: d.dates[t], actual: yt, models: fA, adaptive: ensA, static: ensS, weights: hedge.w, apeA, apeS, trust: trustOf(trust), events });
+    }
+    // rolling 14-day APE
+    steps.forEach((s, i) => { const a = steps.slice(Math.max(0, i - 13), i + 1); s.rollA = U.mean(a.map((x) => x.apeA)); s.rollS = U.mean(a.map((x) => x.apeS)); });
+    const act = steps.map((s) => s.actual);
+    const wapeOf = (arr, key) => stats.wape(arr.map((s) => s.actual), arr.map((s) => s[key]));
+    const first = alarms.length ? alarms[0].t : null;
+    const after = first !== null ? steps.filter((s) => s.t > first) : [];
+    const summary = {
+      days: L, start: d.dates[S], adaptiveWape: wapeOf(steps, 'adaptive'), staticWape: wapeOf(steps, 'static'),
+      afterDriftAdaptive: after.length ? wapeOf(after, 'adaptive') : null, afterDriftStatic: after.length ? wapeOf(after, 'static') : null,
+      alarms: alarms.length, firstAlarm: alarms.length ? alarms[0].date : null, alarmDates: alarms.map((a) => a.date), oracleTrust: trust.a / (trust.a + trust.b), initialWeights: w0,
+      total: U.sum(act),
+    };
+    summary.improvement = summary.staticWape > 0 ? 1 - summary.adaptiveWape / summary.staticWape : 0;
+    if (bus) bus.post({ from: 'oracle', to: 'conductor', topic: 'stream.summary', text: 'Oracle: replayed ' + L + ' days from ' + summary.start + ' — adaptive WAPE ' + pct2(summary.adaptiveWape) + ' vs static ' + pct2(summary.staticWape) + ' (' + (summary.improvement * 100).toFixed(1) + '% better); ' + alarms.length + ' drift alarm(s)' + (alarms.length ? ', first ' + summary.firstAlarm : '') + '; trust ' + (summary.oracleTrust * 100).toFixed(0) + '%.' });
+    return { steps, alarms, summary, models: MODELS.map(([id, name]) => ({ id, name })) };
+  }
+  hooks.stream = stream;
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };
