@@ -1195,6 +1195,8 @@
       future: { dates: fdates, yhat, lo, hi, total: U.sum(yhat), totalLo: U.sum(lo), totalHi: U.sum(hi), models: F.f },
       regression: regB ? { names: regB.names, beta: regB.beta, p: regB.p, r2: regB.r2, useLog: B.reg.useLog } : null,
       plannedDrivers: cfg.drivers.slice(),
+      // signed relative errors of the honestly weighted ensemble (fold-A weights) on folds A and B: Monte Carlo input
+      residuals: { A: yA.map((v, k) => (v - ensA[k]) / Math.max(1e-9, Math.abs(ensA[k]))), B: yB.map((v, k) => (v - ensB[k]) / Math.max(1e-9, Math.abs(ensB[k]))) },
     };
   }
 
@@ -1864,7 +1866,8 @@
      ====================================================================== */
   const CHART_IDS = ['overview.main', 'overview.mesh', 'mesh.graph', 'forecast.backtest', 'forecast.errors', 'forecast.coverage',
     'anomalies.incidents', 'anomalies.iforest', 'anomalies.scorecard', 'drivers.coef', 'drivers.whatif', 'drivers.roi', 'drivers.curve',
-    'drivers.waterfall', 'segments.pca', 'learning.error', 'learning.weights', 'learning.trust', 'data.quality'];
+    'drivers.waterfall', 'segments.pca', 'learning.error', 'learning.weights', 'learning.trust', 'data.quality',
+    'decide.scenarios', 'decide.fan', 'decide.tornado', 'decide.optimiser', 'decide.goalseek'];
   function narrator(state) {
     const cfg = state.config, cur = cfg.currency || 'USD', $ = (x) => U.fmtMoney(x, cur), tgt = cfg.target;
     const fc = state.forecast, an = state.anomalies, dr = state.drivers, sg = state.segments, br = state.breaks, ln = state.learning;
@@ -1959,6 +1962,28 @@
         'Adaptive WAPE ' + pct2(s.adaptiveWape) + ' vs static ' + pct2(s.staticWape) + (s.afterDriftAdaptive !== null ? '; after the first alarm ' + pct2(s.afterDriftAdaptive) + ' vs ' + pct2(s.afterDriftStatic) : '') + '.');
       e('learning.weights', 'Ensemble weights over time under fixed-share Hedge (η = 10, α = 0.03).', 'Stacked areas = each model\'s weight; they sum to 100% every day.', 'Final weights: ' + MODELS.map(([id, nm], i) => nm + ' ' + (ln.steps[ln.steps.length - 1].weights[i] * 100).toFixed(0) + '%').join(', ') + '.');
       e('learning.trust', "Oracle's Bayesian trust: Beta(a, b) updated daily — a + 1 when the 1-step error beats its rolling median, else b + 1.", 'Line = posterior mean a/(a+b); band = 90% credible interval.', 'Trust ended at ' + (s.oracleTrust * 100).toFixed(0) + '% after ' + ln.steps.length + ' days.');
+    }
+    const dc = state.decide;
+    if (dc) {
+      const c = dc.context, b = dc.scenarios[0], dn = dc.scenarios[1], up = dc.scenarios[2], kl = c.kpi === 'contribution' ? 'contribution' : tgt;
+      const kv = (sc) => sc.det.kpi;
+      e('decide.scenarios', 'Base, downside and upside cases for the next ' + c.h + ' days, each simulated 10,000 times. ' + (c.kpi === 'contribution' ? 'Contribution = ' + tgt + ' − cost of goods (' + (c.margin !== null ? (100 * c.margin).toFixed(1) + '% margin today' : 'none') + ') − ' + (c.spend || 'spend') + '.' : 'No cost or spend columns, so the outcome is ' + tgt + '.'),
+        'Columns = scenarios; edit any input and every figure recomputes. Range = Monte Carlo 5th–95th percentile; chance = share of simulations that beat the target.',
+        'Base ' + kl + ' ' + $(kv(b)) + ' (simulated 90% range ' + $(b.mc.kpi.p5) + '–' + $(b.mc.kpi.p95) + '); downside ' + $(kv(dn)) + ', upside ' + $(kv(up)) + '. Chance of beating the last ' + c.h + " days' " + tgt + ' (' + $(c.actualLast) + '): ' + (b.mc.pHit * 100).toFixed(0) + '%.');
+      e('decide.fan', 'Cumulative ' + tgt + ' over the next ' + c.h + ' days across 10,000 simulated futures: forecast errors resampled from the ensemble\'s ' + c.nResiduals + ' backtest days in week-long blocks' + (c.drivers.length ? ', elasticities drawn from their standard errors' : '') + '.',
+        'Each line shows cumulative ' + tgt + ' minus the target pace (the target spread over the days in proportion to the forecast, so weekly patterns cancel); the dashed zero line is on target. Dark band = middle 50% of futures; light band = 90%; pink line = median.',
+        'By day ' + c.h + ': median ' + $(b.mc.fan.p50[c.h - 1]) + ', 1-in-20 low ' + $(b.mc.fan.p5[c.h - 1]) + '. ' + (Math.abs(c.residualMean) > 0.01 ? 'The backtest errors average ' + U.fmtPct(c.residualMean) + ', so the simulations keep that bias rather than hide it.' : 'Backtest errors average ' + U.fmtPct(c.residualMean) + ' (no material bias).'));
+      const tb = dc.tornado.bars[0];
+      e('decide.tornado', 'How much ' + kl + ' moves when one input changes at a time, holding the rest at the base case.',
+        'Bar = range of ' + kl + ' from the low to the high setting; centre line = base; pink = above base, grey = below; longest bar on top.',
+        tb ? tb.input + ' matters most: it swings ' + kl + ' by ' + $(tb.swing) + ' (' + tb.lowLabel + ' → ' + tb.highLabel + '). Watch it first.' : 'No inputs to vary.');
+      const op = dc.optimiser;
+      e('decide.optimiser', op ? 'Best split of the ' + $(op.budget) + '/yr ' + op.driver + ' budget across ' + op.groupDim + ', using each group\'s fitted response curve (revenue ∝ spend^β) and gross margin; spend kept within 50–150% of today.' : 'Budget optimiser.',
+        op ? 'Rows = groups; optimal spend equalises the marginal gross-profit return of the last dollar across groups not at a bound.' : 'Needs a spend driver and a group dimension.',
+        op ? 'Same budget, best split: ' + $(op.value) + '/yr more gross profit after spend (moving 10% from the lowest- to the highest-ROI group: ' + $(op.heuristic) + '/yr). Letting the budget float, the optimum spends ' + $(op.free.budget) + ' (' + U.fmtPct(op.free.budget / op.budget - 1, 0) + '): ' + $(op.free.value) + '/yr' + (op.free.spend.every((v, i) => Math.abs(v - op.rows[i].current * op.bounds[0]) < 1e-6 * v) ? ', with every group at the −50% floor, outside the range where the curves are reliable.' : '.') : 'Not available for this dataset.');
+      e('decide.goalseek', 'Finds the change in one lever that brings an outcome to a target, holding everything else at the base case.',
+        'Pick the outcome, the target and the lever; the answer is the smallest change in [−30%, +30%] that reaches it.',
+        'Uses the same elasticities as the scenarios, so the answer is only as good as the drivers behind it.');
     }
     const q = state.quality;
     e('data.quality', 'Data quality checks Sentinel ran before any model saw the data.', 'Bars = share of rows affected per check; label = what was fixed.',
@@ -2187,6 +2212,9 @@
     // 9. streaming self-improvement (Learning view)
     progress('Conductor: streaming replay');
     state.learning = hooks.stream ? step('conductor', () => hooks.stream(state, bus)) : null;
+    // 10. decision support (SPEC §12.1): scenarios, Monte Carlo, tornado and budget optimiser for the #decide view
+    progress('Strategist: scenarios and Monte Carlo');
+    state.decide = hooks.decide ? step('strategist', () => hooks.decide(state, { seed: (cfg.seed || 0) + 20261207 })) : null;
     state.agents = bus.snapshot();
     const s = step('strategist', () => strategist(state));
     state.actions = s.actions; state.impact = s.impact;
@@ -2329,6 +2357,15 @@
       const v = an.incidents.filter((i) => i.verdict.status === 'verified').sort((a, b) => Math.abs((b.at[cfg.target] || b).impact) - Math.abs((a.at[cfg.target] || a).impact)).slice(0, 3);
       return out(v.length ? v.length + ' of ' + an.incidents.filter((i) => i.verdict.status === 'verified').length + ' verified incidents by impact: ' + v.map((i) => '#' + i.n + ' ' + i.label + ' ' + i.startDate + ' (' + (i.explanation ? i.explanation.kind : '') + ', ' + i.metric + ' ' + U.fmtPct(i.rel, 0) + ')').join('; ') + '.' : 'No incidents passed the Critic.', 'anomalies', 'anomalies');
     }
+    const dc = state.decide;
+    if (dc && /optimi[sz]|allocat|budget split|best split/.test(t)) {
+      const o = dc.optimiser;
+      return out(o ? 'Best split of the ' + $(o.budget) + '/yr ' + o.driver + ' budget: ' + o.rows.map((g) => g.group + ' ' + U.fmtPct(g.change, 0)).join(', ') + ' — ' + $(o.value) + '/yr more gross profit after spend. Letting the budget float, the optimum spends ' + $(o.free.budget) + ' for ' + $(o.free.value) + '/yr.' : 'The optimiser needs a spend driver and a group dimension.', 'decide', 'optimiser');
+    }
+    if (dc && /scenario|downside|upside|chance|probab|monte carlo|hit.*target|target/.test(t)) {
+      const b = dc.scenarios[0], dn = dc.scenarios[1], kl = dc.context.kpi === 'contribution' ? 'contribution' : cfg.target;
+      return out('Next ' + dc.context.h + ' days, base case: ' + kl + ' ' + $(b.det.kpi) + ' (simulated 90% range ' + $(b.mc.kpi.p5) + '–' + $(b.mc.kpi.p95) + '); ' + (b.mc.pHit * 100).toFixed(0) + '% chance ' + cfg.target + ' beats the last ' + dc.context.h + " days' " + $(dc.context.actualLast) + '. Downside case: ' + $(dn.det.kpi) + '. Biggest swing factor: ' + (dc.tornado.bars[0] ? dc.tornado.bars[0].input : 'none') + '.', 'decide', 'scenario');
+    }
     if (/segment|cluster/.test(t) && state.segments)
       return out(state.segments.k + ' segments of ' + state.segments.entity.join(' × ') + ' (silhouette ' + state.segments.silhouette.toFixed(2) + '): ' + state.segments.clusters.map((c) => '"' + c.name + '" ' + c.size + ' (' + Math.round(c.share * 100) + '% of ' + cfg.target + ')').join(', ') + '.', 'segments', 'segments');
     if (/roi|marketing/.test(t))
@@ -2337,14 +2374,205 @@
       const a = dr.attribution, mv = a.movers.slice(0, 3);
       return out(cfg.target + ' moved ' + U.fmtPct(a.pct) + ' (' + $(a.delta) + ') in the last 28 days vs the prior 28. Biggest movers: ' + mv.map((x) => x.dim + '=' + x.value + ' ' + $(x.delta)).join(', ') + '.' + (a.mix ? ' Split: volume ' + $(a.mix.volume) + ', mix ' + $(a.mix.mix) + ', rate ' + $(a.mix.rate) + '.' : ''), 'drivers', 'why');
     }
-    return out('Try: "forecast next month", "what went wrong?", "why did ' + cfg.target + ' change?", "what if ' + ((dr && dr.model && dr.model.drivers[0]) ? dr.model.drivers[0].name : 'price') + ' +5%", "' + cfg.target + ' by ' + (cfg.dims[0] || 'region') + '", "segments", "marketing ROI".', null, 'help');
+    return out('Try: "forecast next month", "what went wrong?", "chance of hitting target", "optimise the budget", "why did ' + cfg.target + ' change?", "what if ' + ((dr && dr.model && dr.model.drivers[0]) ? dr.model.drivers[0].name : 'price') + ' +5%", "' + cfg.target + ' by ' + (cfg.dims[0] || 'region') + '", "segments", "marketing ROI".', null, 'help');
   }
 
   /* @@SECTIONS@@ */
+  /* ======================================================================
+     Decision support (SPEC §12.1): scenarios, Monte Carlo, tornado, budget optimiser, goal-seek.
+     Pure functions over a finished state; the UI calls them live as inputs change.
+     ====================================================================== */
+  const decide = {};
+  const PRICE = /price/i;
+  // Everything the economic model needs, read from the state (nothing assumed beyond the inputs).
+  decide.context = function (state) {
+    const cfg = state.config, fc = state.forecast, d = state.daily, md = state.drivers && state.drivers.model;
+    if (!fc) return null;
+    const h = fc.h, tgt = cfg.target, last = (a) => U.sum(a.slice(-h));
+    const drivers = md ? md.drivers.map((x) => {
+      const ser = d.drivers && d.drivers[x.name] ? Array.from(d.drivers[x.name]) : [];
+      return { name: x.name, log: x.log, beta: x.beta, se: x.se, ci: x.ci, p: x.p, verified: !!(x.verdict && x.verdict.status === 'verified'), sd: ser.length > 1 ? U.std(ser) : 1 };
+    }) : [];
+    const price = drivers.find((x) => x.log && PRICE.test(x.name)) || null;
+    const spend = drivers.find((x) => x.log && SPEND.test(x.name) && d.driverAgg && d.driverAgg[x.name] === 'sum') || null;
+    const gp = d.overall.gross_profit && tgt !== 'gross_profit' ? d.overall.gross_profit : null;
+    const R28 = last(d.overall[tgt]);
+    const res = fc.residuals ? fc.residuals.A.concat(fc.residuals.B) : [];
+    return {
+      h, target: tgt, currency: cfg.currency || 'USD', F: fc.future.total, path: fc.future.yhat.slice(), q: fc.q,
+      actualLast: R28, margin: gp ? U.clamp(last(gp) / Math.max(1e-9, R28), 0, 1) : null,
+      spend0: spend ? last(d.drivers[spend.name]) : null, drivers, price: price && price.name, spend: spend && spend.name,
+      residuals: res, kpi: gp || spend ? 'contribution' : 'revenue', endDate: d.dates[d.n - 1],
+    };
+  };
+  // Market-shock range for presets and the tornado: the base forecast's own Monte Carlo P5 and P95 of the h-day
+  // total (the daily conformal band q overstates the uncertainty of a total, since daily errors partly cancel).
+  function withShockRange(ctx, seed) {
+    const mc = decide.monteCarlo(ctx, { changes: {}, shock: 0, cost: 0 }, { n: 10000, seed, fan: false });
+    ctx.shockLo = mc.revenue.p5 / mc.revenue.p50 - 1; ctx.shockHi = mc.revenue.p95 / mc.revenue.p50 - 1;
+    ctx.residualMean = ctx.residuals.length ? U.mean(ctx.residuals) : 0;
+    return mc;
+  }
+  // Revenue multiplier of the driver changes; betas may be simulated draws.
+  function driverMult(ctx, changes, betas) {
+    let M = 1;
+    for (const x of ctx.drivers) {
+      const c = changes && changes[x.name];
+      if (!c) continue;
+      const b = betas && betas[x.name] !== undefined ? betas[x.name] : x.beta;
+      M *= x.log ? Math.exp(b * Math.log(1 + c)) : Math.exp(b * c);
+    }
+    return M;
+  }
+  // Deterministic outcome of one scenario. inp = {changes:{driver: pct (log) or Δ (raw)}, shock, cost}.
+  // F may be a simulated forecast total; betas simulated elasticities.
+  decide.evaluate = function (ctx, inp, F, betas) {
+    const ch = inp.changes || {}, s = inp.shock || 0, k = inp.cost || 0, base = F === undefined ? ctx.F : F;
+    const M = driverMult(ctx, ch, betas), revenue = base * M * (1 + s);
+    let gp = null, cogs = null;
+    if (ctx.margin !== null) {
+      const u = M * (1 + s) / (1 + (ctx.price ? ch[ctx.price] || 0 : 0)); // units move with revenue ÷ price
+      cogs = base * (1 - ctx.margin) * u * (1 + k); gp = revenue - cogs;
+    }
+    const spend = ctx.spend0 !== null ? ctx.spend0 * (1 + (ch[ctx.spend] || 0)) : null;
+    const contribution = gp !== null || spend !== null ? (gp !== null ? gp : revenue) - (spend || 0) : null;
+    const out = { revenue, gp, cogs, spend, contribution };
+    out.kpi = ctx.kpi === 'contribution' ? contribution : revenue;
+    return out;
+  };
+  decide.presets = function (ctx) {
+    return [
+      { id: 'base', name: 'Base', inputs: { changes: {}, shock: 0, cost: 0 }, note: 'Oracle forecast with planned drivers unchanged.' },
+      { id: 'down', name: 'Downside', inputs: { changes: {}, shock: ctx.shockLo, cost: ctx.margin !== null ? 0.03 : 0 }, note: 'Demand at the forecast\'s 1-in-20 low (' + U.fmtPct(ctx.shockLo) + ')' + (ctx.margin !== null ? ', unit costs +3%.' : '.') },
+      { id: 'up', name: 'Upside', inputs: { changes: {}, shock: ctx.shockHi, cost: 0 }, note: 'Demand at the forecast\'s 1-in-20 high (' + U.fmtPct(ctx.shockHi) + ').' },
+    ];
+  };
+  // Monte Carlo: elasticities ~ N(β, SE) for changed drivers; forecast error path by stationary block bootstrap
+  // (Politis & Romano 1994, mean block 7) of the ensemble's honest backtest residuals.
+  decide.monteCarlo = function (ctx, inp, opts = {}) {
+    const N = opts.n || 10000, rng = U.rng(opts.seed || 20261207), h = ctx.h, res = ctx.residuals, R = res.length;
+    const noise = opts.uncertainty !== false && R > 0;
+    const changed = ctx.drivers.filter((x) => inp.changes && inp.changes[x.name]);
+    const target = opts.target === undefined ? ctx.actualLast : opts.target;
+    const rev = new Float64Array(N), gp = new Float64Array(N), con = new Float64Array(N), kpi = new Float64Array(N);
+    const cum = opts.fan === false ? null : U.range(h).map(() => new Float64Array(N));
+    for (let i = 0; i < N; i++) {
+      const betas = {};
+      for (const x of changed) betas[x.name] = noise ? x.beta + x.se * rng.randn() : x.beta;
+      let F = 0, j = noise ? rng.int(R) : 0, run = 0;
+      const M = driverMult(ctx, inp.changes, betas) * (1 + (inp.shock || 0));
+      for (let t = 0; t < h; t++) {
+        if (noise) { if (t > 0) j = rng() < 1 / 7 ? rng.int(R) : (j + 1) % R; }
+        const v = ctx.path[t] * (1 + (noise ? res[j] : 0));
+        F += v; run += v * M; if (cum) cum[t][i] = run;
+      }
+      const o = decide.evaluate(ctx, inp, F, betas);
+      rev[i] = o.revenue; gp[i] = o.gp === null ? NaN : o.gp; con[i] = o.contribution === null ? NaN : o.contribution; kpi[i] = o.kpi;
+    }
+    const summ = (a) => {
+      if (isNaN(a[0])) return null;
+      const s = a.slice().sort(), Q = (p) => U.quantileSorted(s, p); // typed-array sort is numeric
+      return { mean: U.mean(a), p5: Q(0.05), p25: Q(0.25), p50: Q(0.5), p75: Q(0.75), p95: Q(0.95), min: s[0], max: s[s.length - 1] };
+    };
+    let hit = 0; for (let i = 0; i < N; i++) if (rev[i] >= target) hit++;
+    const r = summ(rev), k = summ(kpi);
+    return {
+      n: N, target, pHit: hit / N, revenue: r, gp: summ(gp), contribution: summ(con), kpi: k, downside: k.p5 - k.p50,
+      fan: { dates: U.range(h).map((t) => U.addDays(ctx.endDate, t + 1)), p5: [], p25: [], p50: [], p75: [], p95: [] },
+      _cum: cum, uncertainty: noise,
+    };
+  };
+  function fanOf(mc) {
+    for (const col of mc._cum) { const s = col.slice().sort(); for (const [kq, p] of [['p5', 0.05], ['p25', 0.25], ['p50', 0.5], ['p75', 0.75], ['p95', 0.95]]) mc.fan[kq].push(U.quantileSorted(s, p)); }
+    delete mc._cum; return mc;
+  }
+  decide.simulate = (ctx, inp, opts) => fanOf(decide.monteCarlo(ctx, inp, opts));
+  decide.prepare = (state, seed) => { const ctx = decide.context(state); if (ctx) withShockRange(ctx, seed === undefined ? state.decide && state.decide.seed : seed); return ctx; };
+  // One-at-a-time sensitivity of the KPI around a scenario (SPEC §12.1).
+  decide.tornado = function (ctx, inp, mc) {
+    const kv = (i2, F, betas) => decide.evaluate(ctx, i2, F, betas).kpi;
+    const base = kv(inp), bars = [];
+    const withCh = (name, v) => Object.assign({}, inp, { changes: Object.assign({}, inp.changes, { [name]: v }) });
+    for (const x of ctx.drivers.filter((x) => x.verified)) {
+      const c0 = (inp.changes && inp.changes[x.name]) || 0, step = x.log ? 0.1 : x.sd;
+      const lab = x.log ? ['−10 pts', '+10 pts'] : ['−1 SD (' + U.fmtNum(x.sd, 2) + ')', '+1 SD'];
+      bars.push({ input: x.name, kind: 'lever', lowLabel: lab[0], highLabel: lab[1], low: kv(withCh(x.name, c0 - step)), high: kv(withCh(x.name, c0 + step)) });
+      if (c0) bars.push({ input: 'β ' + x.name, kind: 'model', lowLabel: 'β ' + x.ci[0].toFixed(3), highLabel: 'β ' + x.ci[1].toFixed(3), low: kv(inp, undefined, { [x.name]: x.ci[0] }), high: kv(inp, undefined, { [x.name]: x.ci[1] }) });
+    }
+    const s0 = inp.shock || 0, sLo = s0 + ctx.shockLo, sHi = s0 + ctx.shockHi;
+    bars.push({ input: 'market shock', kind: 'assumption', lowLabel: U.fmtPct(sLo), highLabel: U.fmtPct(sHi), low: kv(Object.assign({}, inp, { shock: sLo })), high: kv(Object.assign({}, inp, { shock: sHi })) });
+    if (ctx.margin !== null) bars.push({ input: 'unit cost', kind: 'assumption', lowLabel: U.fmtPct((inp.cost || 0) - 0.03), highLabel: U.fmtPct((inp.cost || 0) + 0.03), low: kv(Object.assign({}, inp, { cost: (inp.cost || 0) + 0.03 })), high: kv(Object.assign({}, inp, { cost: (inp.cost || 0) - 0.03 })) });
+    // forecast uncertainty: the Monte Carlo P5 and P95 of the KPI, re-centred on the deterministic value
+    if (mc && mc.uncertainty) bars.push({ input: 'forecast error', kind: 'model', lowLabel: 'Monte Carlo P5', highLabel: 'P95', low: mc.kpi.p5 - mc.kpi.p50 + base, high: mc.kpi.p95 - mc.kpi.p50 + base });
+    bars.forEach((b) => { if (b.low > b.high) { [b.low, b.high] = [b.high, b.low]; [b.lowLabel, b.highLabel] = [b.highLabel, b.lowLabel]; } b.swing = b.high - b.low; });
+    bars.sort((a, b) => b.swing - a.swing);
+    return { base, kpi: ctx.kpi, bars };
+  };
+  // Budget optimiser across ROI groups: maximise Σ m R ((S/S0)^β − 1) − (S − S0) s.t. Σ S = B, S ∈ [lo, hi]·S0.
+  // Lagrange: m R β S^(β−1) / S0^β = 1 + λ  ⇒  S = S0 (m R β / (S0 (1 + λ)))^(1/(1−β)); bisection on 1 + λ.
+  decide.optimise = function (state, opts = {}) {
+    const roi = state.drivers && state.drivers.roi;
+    if (!roi || roi.groups.length < 2) return null;
+    const lo = opts.lo === undefined ? 0.5 : opts.lo, hi = opts.hi === undefined ? 1.5 : opts.hi;
+    const G = roi.groups.map((g) => ({ group: g.group, R: g.revenue, S0: g.spend, beta: g.beta, m: g.margin === undefined ? 1 : g.margin }));
+    const total0 = U.sum(G.map((g) => g.S0)), B = opts.budget === undefined ? total0 : opts.budget;
+    const at = (mu) => G.map((g) => U.clamp(g.S0 * Math.pow(g.m * g.R * g.beta / (g.S0 * mu), 1 / (1 - g.beta)), lo * g.S0, hi * g.S0));
+    const value = (S) => U.sum(G.map((g, i) => g.m * g.R * (Math.pow(S[i] / g.S0, g.beta) - 1) - (S[i] - g.S0)));
+    const marginal = (S) => G.map((g, i) => g.m * g.R * g.beta * Math.pow(S[i], g.beta - 1) / Math.pow(g.S0, g.beta));
+    const solve = (budget) => {
+      const minB = U.sum(G.map((g) => lo * g.S0)), maxB = U.sum(G.map((g) => hi * g.S0));
+      const b = U.clamp(budget, minB, maxB);
+      let a = 1e-9, z = 1e9;
+      for (let it = 0; it < 200; it++) { const mid = Math.sqrt(a * z); if (U.sum(at(mid)) > b) a = mid; else z = mid; }
+      const S = at(Math.sqrt(a * z));
+      return { mu: Math.sqrt(a * z), spend: S, budget: U.sum(S), value: value(S), marginal: marginal(S), feasible: budget >= minB && budget <= maxB };
+    };
+    const fixed = solve(B);
+    // free budget: spend where every interior group's marginal gross-profit return is $1 (λ = 0)
+    const freeS = at(1), free = { spend: freeS, budget: U.sum(freeS), value: value(freeS), marginal: marginal(freeS) };
+    // the v1.0 heuristic: move 10% of the lowest-ROI group's budget to the highest
+    const byRoi = roi.groups.slice().sort((x, y) => x.roi - y.roi), wi = G.findIndex((g) => g.group === byRoi[0].group), bi = G.findIndex((g) => g.group === byRoi[byRoi.length - 1].group);
+    const hS = G.map((g) => g.S0); const mv = 0.1 * G[wi].S0; hS[wi] -= mv; hS[bi] += mv;
+    const rows = G.map((g, i) => ({ group: g.group, current: g.S0, optimal: fixed.spend[i], change: fixed.spend[i] / g.S0 - 1, free: freeS[i], marginalNow: marginal(G.map((x) => x.S0))[i], marginalOpt: fixed.marginal[i], atBound: Math.abs(fixed.spend[i] - lo * g.S0) < 1e-6 * g.S0 ? 'min' : Math.abs(fixed.spend[i] - hi * g.S0) < 1e-6 * g.S0 ? 'max' : null }));
+    return { driver: roi.driver, groupDim: roi.groupDim, budget: B, bounds: [lo, hi], rows, value: fixed.value, heuristic: value(hS), current: 0, free, feasible: fixed.feasible, period: '/yr',
+      formula: 'max Σ m·R·((S/S₀)^β − 1) − (S − S₀) s.t. Σ S = ' + U.fmtMoney(B, state.config.currency) + ', S ∈ [' + lo + ', ' + hi + ']·S₀' };
+  };
+  // Goal-seek: the change in one lever that brings a KPI to a target, by bracketing then bisection on [−30%, +30%].
+  decide.goalSeek = function (ctx, inp, lever, target, kpi = ctx.kpi) {
+    const x = ctx.drivers.find((d) => d.name === lever);
+    const rangeLo = x && !x.log ? -3 * x.sd : -0.3, rangeHi = x && !x.log ? 3 * x.sd : 0.3;
+    const f = (v) => { const i2 = lever === 'shock' ? Object.assign({}, inp, { shock: v }) : Object.assign({}, inp, { changes: Object.assign({}, inp.changes, { [lever]: v }) }); return decide.evaluate(ctx, i2)[kpi] - target; };
+    const K = 120, grid = U.range(K + 1).map((i) => rangeLo + (rangeHi - rangeLo) * i / K);
+    let best = null;
+    for (let i = 0; i < K; i++) {
+      const a = grid[i], b = grid[i + 1], fa = f(a), fb = f(b);
+      if (fa === 0) { best = a; break; }
+      if (fa * fb < 0 && (best === null || Math.min(Math.abs(a), Math.abs(b)) < Math.abs(best))) {
+        let l = a, r = b, fl = fa;
+        for (let it = 0; it < 100; it++) { const m = (l + r) / 2, fm = f(m); if (fl * fm <= 0) r = m; else { l = m; fl = fm; } }
+        best = (l + r) / 2;
+      }
+    }
+    if (best === null) return { lever, target, kpi, reachable: false, range: [rangeLo, rangeHi], note: 'Not reachable within ' + (x && !x.log ? '±3 SD' : '±30%') + ' of ' + lever + '.' };
+    return { lever, target, kpi, reachable: true, value: best, achieved: f(best) + target, range: [rangeLo, rangeHi] };
+  };
+  // Everything the #decide view opens with, computed once per run.
+  hooks.decide = (state, opts) => decide.run(state, opts);
+  decide.run = function (state, opts = {}) {
+    const ctx = decide.context(state);
+    if (!ctx) return null;
+    withShockRange(ctx, opts.seed);
+    const scen = decide.presets(ctx).map((p) => {
+      const det = decide.evaluate(ctx, p.inputs), mc = decide.simulate(ctx, p.inputs, { n: opts.n || 10000, seed: opts.seed });
+      return Object.assign(p, { det, mc });
+    });
+    return { context: Object.assign({}, ctx, { path: undefined, residuals: undefined, nResiduals: ctx.residuals.length }), seed: opts.seed, scenarios: scen, tornado: decide.tornado(ctx, scen[0].inputs, scen[0].mc), optimiser: decide.optimise(state) };
+  };
+
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, stream, ask, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, ask, reprice, whatif, decide, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };

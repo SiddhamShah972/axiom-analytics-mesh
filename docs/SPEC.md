@@ -328,11 +328,11 @@ Source: `docs/V1.1_IMPROVEMENTS.md` (Dec 7, 2026). v1.1 builds its five recommen
 - If a spend driver exists: S₀ = its total over the last h days, S = S₀(1 + c_spend). Contribution = GP − S (or R − S without GP).
 - Datasets without drivers (bank) offer the shock only, and the KPI is the target.
 
-**Scenarios.** Base (all inputs 0), downside (s = −q, k = +3%) and upside (s = +q), where q is Oracle's conformal band half-width; all inputs editable, compared side by side on revenue, gross profit, spend, contribution and risk.
+**Scenarios.** Base (all inputs 0), downside (s = the base forecast's Monte Carlo P5 ÷ P50 − 1, k = +3%) and upside (s = P95 ÷ P50 − 1); all inputs editable, compared side by side on revenue, gross profit, spend, contribution and risk.
 
 **Monte Carlo** (N = 10,000, seeded): each simulation draws (a) β_d ~ N(β_d, SE_d) for changed drivers and (b) an h-day path of relative forecast errors by stationary block bootstrap (mean block 7) from the ensemble's backtest residuals on folds A and B. Reports per scenario: mean, P5/P25/P50/P75/P95 of revenue, gross profit and contribution; P(revenue ≥ target), where the target defaults to the last h days' actual and is editable; downside risk = P5 − P50; a daily fan of cumulative revenue percentiles.
 
-**Tornado.** For the selected scenario's KPI (contribution, else revenue), vary one input at a time between low and high (each driver ±10 pts, shock ±q, cost ±3 pts, each changed driver's β at its 95% CI ends, forecast at the Monte Carlo P5/P95); bars sorted by swing.
+**Tornado.** For the selected scenario's KPI (contribution, else revenue), vary one input at a time between low and high (each log driver ±10 pts and each raw driver ±1 SD, shock over the downside–upside range, cost ±3 pts, each changed driver's β at its 95% CI ends, forecast at the Monte Carlo P5/P95); bars sorted by swing.
 
 **Optimiser.** Allocate a marketing budget B (default: current total) across ROI groups g to maximise Σ m_g R_g((S_g/S₀_g)^β_g − 1) − (S_g − S₀_g), subject to Σ S_g = B and S_g ∈ [0.5, 1.5]·S₀_g (the range the response curves are drawn over). Solved by the Lagrange condition m_g R_g β_g S_g^(β_g−1) / S₀_g^β_g = 1 + λ with bisection on λ. Also reports the unconstrained-budget optimum (λ = 0).
 
@@ -369,7 +369,7 @@ Source: `docs/V1.1_IMPROVEMENTS.md` (Dec 7, 2026). v1.1 builds its five recommen
 
 ### 12.6 v1.1 acceptance criteria
 
-1. **Scenarios.** With all inputs 0, scenario revenue equals Oracle's forecast total (1e-9). With uncertainty switched off, every Monte Carlo draw equals the deterministic result. The same seed gives identical simulations. The base median is within 1% of the deterministic value. Tornado bars are sorted by swing. The optimiser equalises marginal returns across interior groups (1e-6), keeps the budget, and beats both the current allocation and the 10% heuristic. Goal-seek reaches its target within 0.1%.
+1. **Scenarios.** With all inputs 0, scenario revenue equals Oracle's forecast total (1e-9). With uncertainty switched off, every Monte Carlo draw equals the deterministic result. The same seed gives identical simulations. The base Monte Carlo mean equals the deterministic value × (1 + mean backtest residual) within 0.5% (the residual mean is the forecaster's backtest bias, kept rather than hidden). Tornado bars are sorted by swing. The optimiser equalises marginal returns across interior groups (1e-6), keeps the budget, and beats both the current allocation and the 10% heuristic. Goal-seek reaches its target within 0.1%.
 2. **Driver tree.** Factor effects sum exactly to each node's change (1e-9) and segment effects to the total. On a constructed dataset with one store's price cut, that store's average price is the top root cause. DuckDB reproduces the window totals.
 3. **3D.** Both 3D cards render without console errors at 400/720/1280 px, light and dark; the 2D toggle and the tour work; the surface's (0, 0) equals the M11 base contribution and its best point is no worse than any grid point.
 4. **Actionability.** Scores follow the formula; the Executive role shows the top 5; every card has all seven fields. Synthetic control recovers the injected West competitor effect within 5 percentage points, with placebo p ≤ 0.1. A measured success raises the recommending agent's trust.

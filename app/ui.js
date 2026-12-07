@@ -920,3 +920,176 @@
   X.extra = { spark, dotCI, xyChart, waterfall, scatter, stacked };
   if (S.st) X.render();
 })();
+
+/* ======================================================================
+   v1.1 views (SPEC §12): Decide (scenarios, Monte Carlo fan, tornado, optimiser, goal-seek).
+   Every data-derived string is passed through esc(); numbers come from AXIOM.decide.
+   ====================================================================== */
+(function () {
+  'use strict';
+  const A = window.AXIOM, U = A.U, X = A.ui._;
+  const { esc, S, $, money, pct, mount, niceTicks, axisFmt, bindTips, card, viewHead, VIEWS, LABELS } = X;
+  const q = (sel, root) => (root || document).querySelector(sel);
+  const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const grid = (cells) => '<div class="grid" style="margin-top:1rem">' + cells.join('') + '</div>';
+  const span = (n, html) => '<div class="span-' + n + '">' + html + '</div>';
+  const note = (t) => '<p class="small muted">' + esc(t) + '</p>';
+  const pct0 = (x) => (x * 100).toFixed(0) + '%';
+
+  /* Fan chart: cumulative total minus the target pace, so the target is the zero line and the bands fan out around it. */
+  function fanChart(el, o) {
+    mount(el, (el, W) => {
+      const H = o.height || 260, narrow = W < 520, m = { l: narrow ? 56 : 68, r: narrow ? 70 : 104, t: 12, b: 30 };
+      const n = o.p50.length, iw = Math.max(20, W - m.l - m.r), ih = H - m.t - m.b;
+      // target pace follows the forecast's daily shape (weekly pattern), so zero means "on track for the target"
+      const cp = []; o.shape.reduce((a, v, i) => (cp[i] = a + v), 0); const tot = cp[n - 1] || 1, pace = (i) => o.target * cp[i] / tot;
+      const G = {}; ['p5', 'p25', 'p50', 'p75', 'p95'].forEach((k) => { G[k] = o[k].map((v, i) => v - pace(i)); });
+      const lo0 = Math.min(0, ...G.p5), hi0 = Math.max(0, ...G.p95), yt = niceTicks(lo0, hi0, narrow ? 3 : 4);
+      const yl = Math.min(lo0, yt[0]), yh = Math.max(hi0, yt[yt.length - 1]);
+      const x = (i) => m.l + (n > 1 ? (i / (n - 1)) * iw : 0), y = (v) => m.t + ih - ((v - yl) / (yh - yl || 1)) * ih;
+      const line = (a) => a.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join('L');
+      const band = (a, b) => 'M' + line(a) + 'L' + b.map((_, i) => x(n - 1 - i).toFixed(1) + ',' + y(b[n - 1 - i]).toFixed(1)).join('L') + 'Z';
+      const sfmt = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + money(Math.abs(v));
+      let s = '<svg width="' + W + '" height="' + H + '" role="img" aria-label="' + esc(o.aria) + '">';
+      s += '<g class="grid">' + yt.map((t) => '<line x1="' + m.l + '" x2="' + (m.l + iw) + '" y1="' + y(t).toFixed(1) + '" y2="' + y(t).toFixed(1) + '"/>').join('') + '</g>';
+      s += yt.map((t) => '<text x="' + (m.l - 6) + '" y="' + (y(t) + 4).toFixed(1) + '" text-anchor="end">' + esc(axisFmt(sfmt)(t)) + '</text>').join('');
+      const xt = narrow ? [0, n - 1] : [0, Math.floor((n - 1) / 2), n - 1];
+      s += xt.map((i) => '<text x="' + x(i).toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle">day ' + (i + 1) + '</text>').join('');
+      s += '<path d="' + band(G.p5, G.p95) + '" style="fill:var(--accent);opacity:.14;stroke:none"/>';
+      s += '<path d="' + band(G.p25, G.p75) + '" style="fill:var(--accent);opacity:.3;stroke:none"/>';
+      s += '<path d="M' + x(0).toFixed(1) + ',' + y(0).toFixed(1) + 'L' + x(n - 1).toFixed(1) + ',' + y(0).toFixed(1) + '" style="stroke:var(--ink);stroke-width:1.5;stroke-dasharray:5 4"/>';
+      s += '<path d="M' + line(G.p50) + '" style="stroke:var(--accent);stroke-width:2;fill:none"/>';
+      const yT = y(0), yM = y(G.p50[n - 1]), sep = Math.abs(yT - yM) < 16 ? (yM > yT ? 16 : -16) : 0;
+      s += '<text x="' + (x(n - 1) + 6).toFixed(1) + '" y="' + (yT + 4).toFixed(1) + '" class="lbl-strong">target</text>';
+      s += '<text x="' + (x(n - 1) + 6).toFixed(1) + '" y="' + (yT + 4 + (sep || yM - yT)).toFixed(1) + '">median</text>';
+      const cw = iw / Math.max(1, n - 1);
+      s += o.p50.map((v, i) => '<rect x="' + (x(i) - cw / 2).toFixed(1) + '" y="' + m.t + '" width="' + cw.toFixed(1) + '" height="' + ih + '" style="fill:transparent" data-tip="' + esc('Day ' + (i + 1) + ' (' + o.dates[i] + ')\nCumulative median ' + money(v) + ' (' + sfmt(G.p50[i]) + ' vs pace)\n50%: ' + money(o.p25[i]) + '–' + money(o.p75[i]) + '\n90%: ' + money(o.p5[i]) + '–' + money(o.p95[i])) + '"/>').join('');
+      el.innerHTML = s + '</svg>';
+      bindTips(el);
+    });
+  }
+  /* Tornado: HTML rows; each bar spans low → high around the base (centre line). */
+  function tornadoRows(t, fmt) {
+    if (!t.bars.length) return note('No inputs to vary.');
+    const lo = Math.min(...t.bars.map((b) => b.low), t.base), hi = Math.max(...t.bars.map((b) => b.high), t.base), span0 = hi - lo || 1;
+    const P = (v) => ((v - lo) / span0) * 100, c = P(t.base);
+    return '<div class="rows tornado">' + t.bars.map((b) => '<div class="row" title="' + esc(b.input + ': ' + fmt(b.low) + ' to ' + fmt(b.high)) + '"><div>' + esc(b.input) + '<div class="small muted">' + esc(b.lowLabel + ' → ' + b.highLabel) + '</div></div><div class="track">' +
+      (b.low < t.base ? '<div class="fill" style="left:' + P(b.low).toFixed(2) + '%;width:' + (c - P(b.low)).toFixed(2) + '%"></div>' : '') +
+      (b.high > t.base ? '<div class="fill acc" style="left:' + c.toFixed(2) + '%;width:' + (P(b.high) - c).toFixed(2) + '%"></div>' : '') +
+      '<div class="tick" style="left:calc(' + c.toFixed(2) + '% - 1px)"></div><span class="val">±' + esc(fmt(b.swing / 2)) + '</span></div></div>').join('') + '</div>';
+  }
+
+  /* ---------- Decide view ---------- */
+  function dstate(st) {
+    if (S.dec && S.dec.st === st) return S.dec;
+    const ctx = A.decide.prepare(st);
+    S.dec = { st, ctx, inputs: st.decide.scenarios.map((s) => JSON.parse(JSON.stringify(s.inputs))), res: st.decide.scenarios.map((s) => ({ det: s.det, mc: s.mc })), target: ctx ? ctx.actualLast : 0, sel: 0, timer: null };
+    return S.dec;
+  }
+  function vDecide() {
+    const st = S.st, dc = st.decide;
+    if (!dc) { $('view').innerHTML = viewHead('Decide') + '<p class="muted">Decision support needs a forecast.</p>'; return; }
+    const D = dstate(st), c = D.ctx, tgt = st.config.target, kl = c.kpi === 'contribution' ? 'contribution' : tgt;
+    const names = dc.scenarios.map((s) => s.name), b = D.res[0];
+    let h = viewHead('Decide', 'scenarios for the next ' + c.h + ' days');
+    const cells = [];
+    // scenario table: inputs on top, outcomes below
+    const inRow = (label, key, unit, hint) => '<tr><th scope="row">' + esc(label) + (hint ? '<div class="small muted">' + esc(hint) + '</div>' : '') + '</th>' + names.map((_, k) => '<td class="num c' + k + '"><input type="number" class="sc-in" data-k="' + k + '" data-key="' + esc(key) + '" step="' + (unit === '%' ? '1' : '0.1') + '" aria-label="' + esc(label + ', ' + names[k]) + '" value="' + esc(inVal(D.inputs[k], key, unit)) + '"> <span class="small muted">' + esc(unit) + '</span></td>').join('') + '</tr>';
+    const pick = (nm) => '<div class="filters' + (nm === 'scSelN' ? ' narrow-only' : '') + '" role="radiogroup" aria-label="Scenario shown">' + names.map((n, k) => '<label class="small"><input type="radio" name="' + nm + '" value="' + k + '"' + (k === D.sel ? ' checked' : '') + '> ' + esc(n) + '</label>').join('') + '</div>';
+    let tbl = pick('scSelN') + '<div class="tablewrap"><table class="scen show-' + D.sel + '"><thead><tr><th scope="col">Input / outcome</th>' + names.map((n, k) => '<th scope="col" class="num c' + k + '">' + esc(n) + '<div class="small muted" style="font-weight:400">' + esc(dc.scenarios[k].note) + '</div></th>').join('') + '</tr></thead><tbody>';
+    c.drivers.forEach((d) => { tbl += inRow(d.name + (d.log ? ' change' : ' change (units)'), 'drv:' + d.name, d.log ? '%' : 'Δ', (d.verified ? 'β ' + d.beta.toFixed(3) : 'not significant: β ' + d.beta.toFixed(3) + ', p ' + d.p.toFixed(2))); });
+    tbl += inRow('Market shock', 'shock', '%', 'demand outside the drivers');
+    if (c.margin !== null) tbl += inRow('Unit cost inflation', 'cost', '%', 'margin today ' + (c.margin * 100).toFixed(1) + '%');
+    tbl += '</tbody><tbody id="scOut"></tbody></table></div>';
+    tbl += '<div class="filters" style="margin-top:.6rem"><label class="small" for="scTarget">Target ' + esc(tgt) + ' (next ' + c.h + ' days)</label><input type="number" id="scTarget" step="1000" value="' + Math.round(D.target) + '" style="width:10rem"><span class="small muted">default: last ' + c.h + " days' actual</span><button class=\"btn\" id=\"scReset\" type=\"button\">Reset scenarios</button></div>";
+    cells.push(span(12, card('decide.scenarios', 'Base case: ' + money(b.det.kpi) + ' ' + kl + '; ' + pct0(b.mc.pHit) + ' chance of beating the last ' + c.h + " days' " + tgt, { html: '<span id="scSub">10,000 simulations per scenario</span>' }, tbl)));
+    cells.push(span(7, card('decide.fan', 'Ahead of or behind target? Cumulative ' + tgt + ' vs target pace, next ' + c.h + ' days', 'Monte Carlo · 10,000 futures', pick('scSel') + '<div class="chart" data-plot="fan"></div><div class="legend"><span style="--c:var(--accent)">Median</span><span style="--c:color-mix(in srgb, var(--accent) 45%, transparent)">50% and 90% of futures</span><span style="--c:var(--ink)">Target pace (0 = on target)</span></div>')));
+    cells.push(span(5, card('decide.tornado', 'What moves ' + kl + ' most', { html: '<span id="tnSub"></span>' }, '<div id="tnBody"></div>')));
+    const op = dc.optimiser;
+    cells.push(span(7, card('decide.optimiser', op ? 'Best split of the ' + op.driver + ' budget across ' + op.groupDim : 'Budget optimiser', op ? 'annual · response curves from Lens' : '',
+      op ? '<div class="filters"><label class="small" for="opBudget">Budget /yr</label><input type="number" id="opBudget" step="10000" value="' + Math.round(op.budget) + '" style="width:10rem"><button class="btn" id="opReset" type="button">Current budget</button></div><div id="opBody"></div>' : note('Needs a spend-like driver (summed per day) and a group dimension, e.g. marketing_spend by region. Assign them on the Data view.'))));
+    const kpis = [['revenue', tgt]].concat(c.margin !== null ? [['gp', 'gross profit']] : []).concat(c.kpi === 'contribution' ? [['contribution', 'contribution']] : []);
+    const levers = c.drivers.map((d) => [d.name, d.name]).concat([['shock', 'market shock']]);
+    cells.push(span(5, card('decide.goalseek', 'Goal-seek: what change reaches a target?', 'from the selected scenario',
+      '<div class="form-grid"><label>Outcome<select id="gsKpi">' + kpis.map(([k, l]) => '<option value="' + k + '"' + (k === c.kpi ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></label>' +
+      '<label>Target (next ' + c.h + ' days)<input type="number" id="gsTarget" step="1000"></label><label>Lever<select id="gsLever">' + levers.map(([k, l]) => '<option value="' + esc(k) + '">' + esc(l) + '</option>').join('') + '</select></label></div>' +
+      '<div id="gsOut" class="answer" style="margin:.6rem 0 0" aria-live="polite"></div>')));
+    h += grid(cells);
+    $('view').innerHTML = h;
+    renderOutputs(); renderSelected(); bindDecide();
+    if (op) renderOpt(op);
+    q('#gsTarget').value = Math.round((D.res[D.sel].det[c.kpi === 'contribution' ? 'contribution' : 'revenue'] || 0) * 1.05);
+    goalSeek();
+  }
+  function inVal(inp, key, unit) {
+    const v = key === 'shock' ? inp.shock : key === 'cost' ? inp.cost : (inp.changes[key.slice(4)] || 0);
+    return unit === '%' ? +(v * 100).toFixed(2) : +v.toFixed(3);
+  }
+  function renderOutputs() {
+    const D = S.dec, c = D.ctx, tgt = S.st.config.target, R = D.res;
+    const row = (label, f, cls) => '<tr class="' + (cls || '') + '"><th scope="row">' + esc(label) + '</th>' + R.map((r, k) => '<td class="num c' + k + '">' + f(r, k) + '</td>').join('') + '</tr>';
+    let o = row(tgt, (r) => esc(money(r.det.revenue)), 'out-first');
+    if (c.margin !== null) o += row('Gross profit', (r) => esc(money(r.det.gp)));
+    if (c.spend0 !== null) o += row(c.spend, (r) => esc(money(r.det.spend)));
+    if (c.kpi === 'contribution') o += row('Contribution', (r) => '<b>' + esc(money(r.det.contribution)) + '</b>');
+    o += row('Simulated 90% range of ' + (c.kpi === 'contribution' ? 'contribution' : tgt), (r) => esc(money(r.mc.kpi.p5) + '–' + money(r.mc.kpi.p95)));
+    o += row('Downside risk (P5 − median)', (r) => esc(money(r.mc.downside)));
+    o += row('Chance ' + tgt + ' ≥ target', (r) => '<b>' + esc(pct0(r.mc.pHit)) + '</b>');
+    $('scOut').innerHTML = o;
+  }
+  function renderSelected() {
+    const D = S.dec, c = D.ctx, r = D.res[D.sel], name = S.st.decide.scenarios[D.sel].name;
+    fanChart(q('[data-plot=fan]'), Object.assign({}, r.mc.fan, { target: D.target, shape: c.path, aria: name + ': cumulative ' + S.st.config.target + ' percentiles over ' + c.h + ' days; median ' + money(r.mc.fan.p50[c.h - 1]) + ', 90% range ' + money(r.mc.fan.p5[c.h - 1]) + ' to ' + money(r.mc.fan.p95[c.h - 1]) }));
+    const t = A.decide.tornado(c, D.inputs[D.sel], r.mc);
+    $('tnSub').textContent = name + ' · base ' + money(t.base);
+    $('tnBody').innerHTML = tornadoRows(t, money);
+  }
+  function recompute(k) {
+    const D = S.dec, inp = D.inputs[k];
+    D.res[k] = { det: A.decide.evaluate(D.ctx, inp), mc: A.decide.simulate(D.ctx, inp, { seed: S.st.decide.seed, target: D.target }) };
+  }
+  function bindDecide() {
+    const D = S.dec;
+    const schedule = (ks) => { clearTimeout(D.timer); D.timer = setTimeout(() => { ks.forEach(recompute); renderOutputs(); renderSelected(); goalSeek(); }, 120); };
+    qa('.sc-in').forEach((el) => el.addEventListener('input', () => {
+      const k = +el.getAttribute('data-k'), key = el.getAttribute('data-key'), raw = Number(el.value);
+      if (!isFinite(raw)) return;
+      const inp = D.inputs[k], isPct = key === 'shock' || key === 'cost' || (key.startsWith('drv:') && D.ctx.drivers.find((d) => d.name === key.slice(4)).log);
+      const v = isPct ? U.clamp(raw / 100, -0.9, 3) : raw;
+      if (key === 'shock') inp.shock = v; else if (key === 'cost') inp.cost = v; else { if (v) inp.changes[key.slice(4)] = v; else delete inp.changes[key.slice(4)]; }
+      schedule([k]);
+    }));
+    $('scTarget').addEventListener('input', () => { const v = Number($('scTarget').value); if (isFinite(v) && v > 0) { D.target = v; schedule([0, 1, 2]); } });
+    $('scReset').addEventListener('click', () => { S.dec = null; vDecide(); });
+    qa('input[name=scSel], input[name=scSelN]').forEach((el) => el.addEventListener('change', () => {
+      D.sel = +el.value;
+      qa('input[name=scSel], input[name=scSelN]').forEach((r) => { r.checked = +r.value === D.sel; });
+      q('table.scen').className = 'scen show-' + D.sel;
+      renderSelected(); goalSeek();
+    }));
+    ['gsKpi', 'gsTarget', 'gsLever'].forEach((id) => $(id).addEventListener('input', goalSeek));
+    if ($('opBudget')) {
+      $('opBudget').addEventListener('input', () => { const v = Number($('opBudget').value); if (isFinite(v) && v > 0) renderOpt(A.decide.optimise(S.st, { budget: v })); });
+      $('opReset').addEventListener('click', () => { const op = S.st.decide.optimiser; $('opBudget').value = Math.round(op.budget); renderOpt(op); });
+    }
+  }
+  function renderOpt(op) {
+    const r = op.rows.map((g) => '<tr><td>' + esc(g.group) + '</td><td class="num">' + esc(money(g.current)) + '</td><td class="num"><b>' + esc(money(g.optimal)) + '</b>' + (g.atBound ? ' <span class="badge">' + (g.atBound === 'min' ? '−50% floor' : '+50% cap') + '</span>' : '') + '</td><td class="num">' + esc(pct(g.change, 0)) + '</td><td class="num">' + esc(money(g.marginalNow)) + ' → ' + esc(money(g.marginalOpt)) + '</td></tr>').join('');
+    $('opBody').innerHTML = (op.feasible ? '' : '<p class="small"><span class="badge warn">! budget outside 50–150% of today; clamped</span></p>') +
+      '<div class="tablewrap"><table><thead><tr><th>' + esc(op.groupDim) + '</th><th class="num">Today /yr</th><th class="num">Optimal /yr</th><th class="num">Change</th><th class="num">Gross profit per extra $1</th></tr></thead><tbody>' + r + '</tbody></table></div>' +
+      '<p class="small">Gross profit after spend vs today: <b>' + esc(money(op.value)) + '/yr</b> at a budget of ' + esc(money(op.budget)) + (Math.abs(op.budget - op.rows.reduce((t, g) => t + g.current, 0)) < 1 ? ' (10% heuristic: ' + esc(money(op.heuristic)) + '/yr)' : '') + '. Floating budget: spend ' + esc(money(op.free.budget)) + ' for ' + esc(money(op.free.value)) + '/yr.</p>' +
+      '<details><summary class="small">How this is computed</summary><div class="formula">' + esc(op.formula) + '</div></details>';
+  }
+  function goalSeek() {
+    const D = S.dec; if (!D || !$('gsOut')) return;
+    const kpi = $('gsKpi').value, target = Number($('gsTarget').value), lever = $('gsLever').value;
+    if (!isFinite(target)) { $('gsOut').textContent = 'Enter a target.'; return; }
+    const g = A.decide.goalSeek(D.ctx, D.inputs[D.sel], lever, target, kpi);
+    const d = D.ctx.drivers.find((x) => x.name === lever), fmtV = (v) => (d && !d.log ? (v > 0 ? '+' : '') + v.toFixed(2) + ' units' : pct(v, 1));
+    $('gsOut').innerHTML = g.reachable ? 'Change <b>' + esc(lever === 'shock' ? 'market shock' : lever) + '</b> by <b class="num">' + esc(fmtV(g.value)) + '</b> (on top of the ' + esc(S.st.decide.scenarios[D.sel].name.toLowerCase()) + ' case) to reach ' + esc(money(g.achieved)) + '.' : esc(g.note);
+  }
+
+  LABELS.decide = 'Decide';
+  Object.assign(VIEWS, { decide: vDecide });
+  if (S.st && location.hash === '#decide') X.render();
+})();

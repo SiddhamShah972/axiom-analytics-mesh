@@ -23,6 +23,11 @@ for (const [name, make] of [['retail', () => A.data.retail(7)], ['bank', () => A
   if (ev) console.log('Isolation forest: P ' + pct(ev.model.precision) + ' R ' + pct(ev.model.recall) + ' F1 ' + pct(ev.model.f1) + ' | rules P ' + pct(ev.rules.precision) + ' R ' + pct(ev.rules.recall) + ' F1 ' + pct(ev.rules.f1));
   if (s.anomalies.evaluation) console.log('Ground truth: ' + s.anomalies.evaluation.items.map((x) => x.id + (x.detected ? '✓' : '✗')).join(' ') + ' — recall ' + s.anomalies.evaluation.detected + '/' + s.anomalies.evaluation.total + ', incident precision ' + pct(s.anomalies.evaluation.precision));
   if (s.segments) console.log('Segments: k=' + s.segments.k + ' silhouette ' + s.segments.silhouette.toFixed(3) + ' — ' + s.segments.clusters.map((c) => c.name + ' (' + c.size + ')').join(', '));
+  if (s.decide) {
+    const dc = s.decide, [b, dn, up] = dc.scenarios, m = (x) => A.U.fmtMoney(x), o = dc.optimiser;
+    console.log('Decide: ' + dc.context.kpi + ' base ' + m(b.det.kpi) + ' (MC 90% ' + m(b.mc.kpi.p5) + '–' + m(b.mc.kpi.p95) + ', P(hit) ' + pct(b.mc.pHit) + '), downside ' + m(dn.det.kpi) + ', upside ' + m(up.det.kpi) +
+      '; top swing ' + dc.tornado.bars[0].input + ' ±' + m(dc.tornado.bars[0].swing / 2) + (o ? '; optimiser +' + m(o.value) + '/yr (heuristic ' + m(o.heuristic) + ')' : ''));
+  }
   if (s.learning) console.log('Learning: adaptive WAPE ' + pct(s.learning.summary.adaptiveWape) + ' vs static ' + pct(s.learning.summary.staticWape) + '; alarms ' + s.learning.summary.alarms + ' (first ' + s.learning.summary.firstAlarm + ')');
   console.log('Actions:'); s.actions.slice(0, 6).forEach((a) => console.log('  ' + a.priority + '. ' + a.title + ' — ' + a.impactLabel + ' [' + a.owner + ', ' + Math.round(a.confidence * 100) + '%]'));
   console.log('Value identified: ' + A.U.fmtMoney(s.impact.total) + ' (' + A.U.fmtMoney(s.impact.annual) + '/yr + ' + A.U.fmtMoney(s.impact.oneOff) + ' one-off)');

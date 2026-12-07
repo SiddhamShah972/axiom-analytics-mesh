@@ -67,9 +67,9 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Walk SPEC §10 end to end and fix gaps.
 
 ## M11 — Decision support (SPEC §12.1)
-- [ ] Engine: economic scenario model, presets, Monte Carlo with block-bootstrap residuals, tornado, budget optimiser, goal-seek; Oracle exposes fold-A/B residuals.
-- [ ] Tests for SPEC §12.6.1.
-- [ ] `#decide` view: scenario columns, fan chart, tornado, optimiser table, goal-seek; explanation lines; Ask intents.
+- [x] Engine: economic scenario model, presets, Monte Carlo with block-bootstrap residuals, tornado, budget optimiser, goal-seek; Oracle exposes fold-A/B residuals.
+- [x] Tests for SPEC §12.6.1.
+- [x] `#decide` view: scenario columns, fan chart, tornado, optimiser table, goal-seek; explanation lines; Ask intents.
 
 ## M12 — KPI driver tree (SPEC §12.2)
 - [ ] Engine: tree from config, LMDI-I decomposition, segment root-cause ranking with drill-down, window options.

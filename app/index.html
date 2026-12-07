@@ -121,6 +121,18 @@ main { max-width: 1400px; margin: 0 auto; padding: 1rem; }
 .row .val { position: absolute; right: 4px; top: 2px; font-size: .8125rem; line-height: 18px; color: var(--ink); background: var(--panel); padding: 0 5px; border-radius: 4px; font-variant-numeric: tabular-nums; }
 .row .val:empty { display: none; }
 .row .tick { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+.tornado .fill { min-width: 0; }
+table.scen input[type=number] { width: 5.5rem; text-align: right; padding: 0 .5rem; }
+table.scen tbody#scOut tr.out-first th, table.scen tbody#scOut tr.out-first td { border-top: 2px solid var(--line); }
+table.scen th[scope=row] { font-weight: 500; }
+table.scen thead th { white-space: normal; vertical-align: bottom; min-width: 8.5rem; }
+.narrow-only { display: none; }
+@media (max-width: 719px) {
+  .narrow-only { display: flex; }
+  table.scen .c0, table.scen .c1, table.scen .c2 { display: none; }
+  table.scen.show-0 .c0, table.scen.show-1 .c1, table.scen.show-2 .c2 { display: table-cell; }
+  table.scen thead th { min-width: 0; }
+}
 .legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; font-size: .8125rem; color: var(--ink-2); margin-top: .35rem; }
 .legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c, var(--context)); vertical-align: middle; margin-right: .35rem; }
 .legend span.dot::before { width: 10px; height: 10px; border-radius: 50%; }
@@ -202,7 +214,7 @@ footer.foot { max-width: 1400px; margin: 1rem auto 2rem; padding: 0 1rem; color:
   </div>
   <nav class="views" id="nav" aria-label="Views">
     <a href="#overview">Overview</a><a href="#mesh">Agent mesh</a><a href="#forecast">Forecast</a><a href="#anomalies">Anomalies</a>
-    <a href="#drivers">Drivers</a><a href="#segments">Segments</a><a href="#learning">Learning</a><a href="#data">Data &amp; config</a>
+    <a href="#drivers">Drivers</a><a href="#decide">Decide</a><a href="#segments">Segments</a><a href="#learning">Learning</a><a href="#data">Data &amp; config</a>
     <a href="#security">Security &amp; audit</a><a href="#skills">Skills &amp; blueprint</a>
   </nav>
 </header>
