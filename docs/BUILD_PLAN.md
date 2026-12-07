@@ -21,11 +21,11 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Profiler: daily aggregates (overall, dims, pairs, `__count`), driver aggregation.
 
 ## M3 — Statistics core (§4)
-- [ ] OLS (normal equations, Gauss-Jordan inverse, SE/t/p/CI/R²). Test: recovers known coefficients to 1e-6; matches a hand-computed simple regression.
-- [ ] Holt-Winters damped additive + grid search. Test: perfect seasonal series → near-zero error.
-- [ ] Isolation forest. Test: obvious outliers score > 0.6, inliers < 0.55.
-- [ ] k-means++ + silhouette + PCA (power iteration). Test: 3 separated blobs → k = 3.
-- [ ] Mean-shift break detection, Page-Hinkley, fixed-share Hedge. Tests on synthetic step series.
+- [x] OLS (normal equations, Gauss-Jordan inverse, SE/t/p/CI/R²). Test: recovers known coefficients to 1e-6; matches a hand-computed simple regression.
+- [x] Holt-Winters damped additive + grid search. Test: perfect seasonal series → near-zero error.
+- [x] Isolation forest. Test: obvious outliers score > 0.6, inliers < 0.55.
+- [x] k-means++ + silhouette + PCA (power iteration). Test: 3 separated blobs → k = 3.
+- [x] Mean-shift break detection, Page-Hinkley, fixed-share Hedge. Tests on synthetic step series.
 
 ## M4 — Analytical agents
 - [ ] Oracle with two-fold honest evaluation and conformal bands (§4.1).

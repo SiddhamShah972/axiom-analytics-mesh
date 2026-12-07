@@ -754,11 +754,298 @@
     return { schema, daily };
   }
 
+  /* ======================================================================
+     stats — models
+     ====================================================================== */
+  const stats = {};
+
+  // Gauss–Jordan inverse with partial pivoting; returns null if singular.
+  stats.invert = function (A) {
+    const n = A.length, M = A.map((r, i) => { const row = new Float64Array(2 * n); row.set(r); row[n + i] = 1; return row; });
+    for (let c = 0; c < n; c++) {
+      let p = c, best = Math.abs(M[c][c]);
+      for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > best) { best = Math.abs(M[r][c]); p = r; }
+      if (best < 1e-300) return null;
+      if (p !== c) { const t = M[p]; M[p] = M[c]; M[c] = t; }
+      const piv = M[c][c];
+      for (let j = 0; j < 2 * n; j++) M[c][j] /= piv;
+      for (let r = 0; r < n; r++) if (r !== c) {
+        const f = M[r][c]; if (f === 0) continue;
+        const Mr = M[r], Mc = M[c];
+        for (let j = 0; j < 2 * n; j++) Mr[j] -= f * Mc[j];
+      }
+    }
+    return M.map((r) => Array.from(r.slice(n)));
+  };
+
+  // OLS via normal equations with a tiny ridge (1e-8·trace/k) for stability.
+  // X: array of rows (arrays); y: array; opts.weights for WLS; opts.names.
+  stats.ols = function (X, y, opts = {}) {
+    const n = X.length, k = X[0].length, w = opts.weights;
+    const XtX = U.range(k).map(() => new Float64Array(k)), Xty = new Float64Array(k);
+    let sw = 0, swy = 0;
+    for (let i = 0; i < n; i++) {
+      const xi = X[i], wi = w ? w[i] : 1, yi = y[i];
+      sw += wi; swy += wi * yi;
+      for (let a = 0; a < k; a++) {
+        const v = xi[a] * wi; if (v === 0) continue;
+        Xty[a] += v * yi;
+        const row = XtX[a];
+        for (let b = a; b < k; b++) row[b] += v * xi[b];
+      }
+    }
+    for (let a = 0; a < k; a++) for (let b = 0; b < a; b++) XtX[a][b] = XtX[b][a];
+    let tr = 0; for (let a = 0; a < k; a++) tr += XtX[a][a];
+    const lam = opts.ridge === undefined ? 1e-8 * tr / k : opts.ridge;
+    const A = XtX.map((r, a) => { const c = Array.from(r); c[a] += lam; return c; });
+    const inv = stats.invert(A);
+    if (!inv) return null;
+    const beta = inv.map((r) => { let s = 0; for (let b = 0; b < k; b++) s += r[b] * Xty[b]; return s; });
+    let ssr = 0, sst = 0; const ybar = swy / sw;
+    const fitted = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let f = 0; const xi = X[i]; for (let a = 0; a < k; a++) f += xi[a] * beta[a];
+      fitted[i] = f; const wi = w ? w[i] : 1;
+      ssr += wi * (y[i] - f) * (y[i] - f); sst += wi * (y[i] - ybar) * (y[i] - ybar);
+    }
+    const df = Math.max(1, n - k), s2 = ssr / df, tc = U.tcrit(df);
+    const se = inv.map((r, a) => Math.sqrt(Math.max(0, s2 * r[a])));
+    const t = beta.map((b, a) => (se[a] > 0 ? b / se[a] : 0));
+    const p = t.map((x) => U.pval(x, df));
+    const r2 = sst > 0 ? 1 - ssr / sst : 0;
+    return {
+      names: opts.names || U.range(k).map((i) => 'x' + i), beta, se, t, p,
+      ci: beta.map((b, a) => [b - tc * se[a], b + tc * se[a]]), r2, adjR2: 1 - (1 - r2) * (n - 1) / df,
+      n, k, df, sigma: Math.sqrt(s2), fitted,
+      predict: (x) => { let f = 0; for (let a = 0; a < k; a++) f += x[a] * beta[a]; return f; },
+    };
+  };
+
+  // Holt–Winters additive with damped trend (Gardner & McKenzie 1985), season m.
+  stats.hwInit = function (y, m) {
+    const s1 = U.mean(y.slice(0, m)), s2 = y.length >= 2 * m ? U.mean(y.slice(m, 2 * m)) : s1;
+    return { l: s1, b: (s2 - s1) / m, s: U.range(m).map((i) => y[i] - s1) };
+  };
+  stats.hwFit = function (y, p) {
+    const m = p.m || 7, phi = p.phi === undefined ? 0.98 : p.phi;
+    const st = stats.hwInit(y, m);
+    let { l, b } = st; const s = st.s.slice();
+    let sse = 0; const fitted = new Array(y.length);
+    for (let t = 0; t < y.length; t++) {
+      const si = t % m, f = l + phi * b + s[si];
+      fitted[t] = f;
+      if (t >= m) sse += (y[t] - f) * (y[t] - f);
+      const l1 = p.alpha * (y[t] - s[si]) + (1 - p.alpha) * (l + phi * b);
+      b = p.beta * (l1 - l) + (1 - p.beta) * phi * b;
+      s[si] = p.gamma * (y[t] - l1) + (1 - p.gamma) * s[si];
+      l = l1;
+    }
+    return { alpha: p.alpha, beta: p.beta, gamma: p.gamma, phi, m, l, b, s, n: y.length, sse, fitted };
+  };
+  stats.hwForecast = function (fit, h) {
+    const out = []; let damp = 0;
+    for (let k = 1; k <= h; k++) { damp += Math.pow(fit.phi, k); out.push(fit.l + damp * fit.b + fit.s[(fit.n + k - 1) % fit.m]); }
+    return out;
+  };
+  // One recursive update of a fitted HW state with a new observation (streaming).
+  stats.hwStep = function (fit, yt) {
+    const si = fit.n % fit.m, phi = fit.phi;
+    const l1 = fit.alpha * (yt - fit.s[si]) + (1 - fit.alpha) * (fit.l + phi * fit.b);
+    fit.b = fit.beta * (l1 - fit.l) + (1 - fit.beta) * phi * fit.b;
+    fit.s[si] = fit.gamma * (yt - l1) + (1 - fit.gamma) * fit.s[si];
+    fit.l = l1; fit.n++;
+    return fit;
+  };
+  stats.hwGrid = function (y, m = 7, phi = 0.98) {
+    let best = null;
+    for (const alpha of [0.1, 0.3, 0.5]) for (const beta of [0.01, 0.05, 0.15]) for (const gamma of [0.05, 0.15, 0.3]) {
+      const f = stats.hwFit(y, { alpha, beta, gamma, phi, m });
+      if (!best || f.sse < best.sse) best = f;
+    }
+    return best;
+  };
+
+  // Isolation forest (Liu, Ting & Zhou 2008). cols: array of feature columns (Float64Array).
+  const harmonic = (i) => Math.log(i) + 0.5772156649;
+  const cFactor = (n) => (n > 2 ? 2 * harmonic(n - 1) - 2 * (n - 1) / n : n === 2 ? 1 : 0);
+  stats.cFactor = cFactor;
+  stats.iforest = function (cols, opts = {}) {
+    const T = opts.trees || 100, psi = Math.min(opts.sample || 256, cols[0].length), r = U.rng(opts.seed || 42);
+    const N = cols[0].length, F = cols.length, hmax = Math.ceil(Math.log2(psi));
+    const trees = [];
+    for (let t = 0; t < T; t++) {
+      // sample psi indices without replacement (partial Fisher–Yates over an index pool)
+      const idx = new Int32Array(psi), pool = new Map();
+      for (let i = 0; i < psi; i++) {
+        const j = i + r.int(N - i), vj = pool.has(j) ? pool.get(j) : j, vi = pool.has(i) ? pool.get(i) : i;
+        idx[i] = vj; pool.set(j, vi);
+      }
+      const feat = [], split = [], left = [], right = [], size = [];
+      const build = (ids, h) => {
+        const node = feat.length; feat.push(-1); split.push(0); left.push(-1); right.push(-1); size.push(ids.length);
+        if (h >= hmax || ids.length <= 1) return node;
+        // pick a random feature with spread
+        for (let tries = 0; tries < F; tries++) {
+          const f = r.int(F), c = cols[f];
+          let lo = Infinity, hi = -Infinity;
+          for (const i of ids) { const v = c[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
+          if (hi > lo) {
+            const sp = lo + r() * (hi - lo), L = [], R = [];
+            for (const i of ids) (c[i] < sp ? L : R).push(i);
+            feat[node] = f; split[node] = sp;
+            left[node] = build(L, h + 1); right[node] = build(R, h + 1);
+            return node;
+          }
+        }
+        return node;
+      };
+      build(Array.from(idx), 0);
+      trees.push({ feat: Int32Array.from(feat), split: Float64Array.from(split), left: Int32Array.from(left), right: Int32Array.from(right), size: Int32Array.from(size) });
+    }
+    const cn = cFactor(psi);
+    const pathLen = (tree, get) => {
+      let node = 0, h = 0;
+      while (tree.feat[node] >= 0) { node = get(tree.feat[node]) < tree.split[node] ? tree.left[node] : tree.right[node]; h++; }
+      return h + cFactor(tree.size[node]);
+    };
+    const scoreRow = (get) => { let s = 0; for (const tr of trees) s += pathLen(tr, get); return Math.pow(2, -(s / T) / cn); };
+    const scores = new Float64Array(N);
+    for (let i = 0; i < N; i++) scores[i] = scoreRow((f) => cols[f][i]);
+    return { scores, score: (x) => scoreRow((f) => x[f]), trees: T, sample: psi, height: hmax };
+  };
+
+  // Standardize columns of a row-major matrix; zero-variance columns become 0.
+  stats.standardize = function (X) {
+    const k = X[0].length, mu = new Array(k).fill(0), sd = new Array(k).fill(0);
+    for (const r of X) for (let j = 0; j < k; j++) mu[j] += r[j] / X.length;
+    for (const r of X) for (let j = 0; j < k; j++) sd[j] += (r[j] - mu[j]) * (r[j] - mu[j]);
+    for (let j = 0; j < k; j++) sd[j] = Math.sqrt(sd[j] / Math.max(1, X.length - 1));
+    return { Z: X.map((r) => r.map((v, j) => (sd[j] > 0 ? (v - mu[j]) / sd[j] : 0))), mu, sd };
+  };
+  const d2 = (a, b) => { let s = 0; for (let j = 0; j < a.length; j++) { const d = a[j] - b[j]; s += d * d; } return s; };
+  // k-means with k-means++ seeding (Arthur & Vassilvitskii 2007), best of nInit restarts.
+  stats.kmeans = function (X, k, opts = {}) {
+    const r = U.rng(opts.seed || 1), n = X.length, nInit = opts.nInit || 5, maxIter = opts.maxIter || 100;
+    let best = null;
+    for (let run = 0; run < nInit; run++) {
+      const C = [X[r.int(n)].slice()];
+      const D = X.map((x) => d2(x, C[0]));
+      while (C.length < k) {
+        const tot = U.sum(D); let u = r() * tot, i = 0;
+        for (; i < n - 1; i++) { u -= D[i]; if (u <= 0) break; }
+        C.push(X[i].slice());
+        for (let j = 0; j < n; j++) D[j] = Math.min(D[j], d2(X[j], C[C.length - 1]));
+      }
+      const lab = new Int32Array(n);
+      let inertia = 0;
+      for (let it = 0; it < maxIter; it++) {
+        let moved = 0; inertia = 0;
+        for (let i = 0; i < n; i++) {
+          let bj = 0, bd = Infinity;
+          for (let c = 0; c < k; c++) { const dd = d2(X[i], C[c]); if (dd < bd) { bd = dd; bj = c; } }
+          if (lab[i] !== bj || it === 0) { if (lab[i] !== bj) moved++; lab[i] = bj; }
+          inertia += bd;
+        }
+        const S = U.range(k).map(() => new Array(X[0].length).fill(0)), cnt = new Array(k).fill(0);
+        for (let i = 0; i < n; i++) { cnt[lab[i]]++; const s = S[lab[i]]; for (let j = 0; j < s.length; j++) s[j] += X[i][j]; }
+        for (let c = 0; c < k; c++) if (cnt[c]) C[c] = S[c].map((v) => v / cnt[c]);
+        if (it > 0 && moved === 0) break;
+      }
+      if (!best || inertia < best.inertia) best = { labels: Array.from(lab), centroids: C.map((c) => c.slice()), inertia, k };
+    }
+    return best;
+  };
+  // Mean silhouette (Rousseeuw 1987) over the points in idx (all points if omitted).
+  stats.silhouette = function (X, labels, idx) {
+    idx = idx || U.range(X.length);
+    const k = Math.max(...labels) + 1; let tot = 0, cntAll = 0;
+    for (const i of idx) {
+      const sums = new Array(k).fill(0), cnt = new Array(k).fill(0);
+      for (const j of idx) { if (j === i) continue; sums[labels[j]] += Math.sqrt(d2(X[i], X[j])); cnt[labels[j]]++; }
+      const own = labels[i];
+      if (!cnt[own]) { cntAll++; continue; } // singleton → s = 0
+      const a = sums[own] / cnt[own];
+      let b = Infinity; for (let c = 0; c < k; c++) if (c !== own && cnt[c]) b = Math.min(b, sums[c] / cnt[c]);
+      tot += isFinite(b) ? (b - a) / Math.max(a, b) : 0; cntAll++;
+    }
+    return cntAll ? tot / cntAll : 0;
+  };
+  // Top principal components by power iteration with deflation.
+  stats.pca = function (Z, nc = 2) {
+    const p = Z[0].length, n = Z.length;
+    const C = U.range(p).map(() => new Array(p).fill(0));
+    for (const r of Z) for (let a = 0; a < p; a++) for (let b = 0; b < p; b++) C[a][b] += r[a] * r[b] / Math.max(1, n - 1);
+    const total = U.sum(U.range(p).map((a) => C[a][a])) || 1;
+    const comps = [], vals = [];
+    for (let c = 0; c < nc && c < p; c++) {
+      let v = U.range(p).map((i) => 1 + 0.1 * i), lam = 0;
+      for (let it = 0; it < 500; it++) {
+        const w = C.map((row) => row.reduce((s, x, j) => s + x * v[j], 0));
+        const norm = Math.sqrt(w.reduce((s, x) => s + x * x, 0)) || 1;
+        const nv = w.map((x) => x / norm);
+        const diff = nv.reduce((s, x, j) => s + Math.abs(x - v[j]), 0);
+        v = nv; lam = norm;
+        if (diff < 1e-12) break;
+      }
+      // deterministic sign: largest-magnitude loading positive
+      const mi = v.reduce((bi, x, i) => (Math.abs(x) > Math.abs(v[bi]) ? i : bi), 0);
+      if (v[mi] < 0) v = v.map((x) => -x);
+      comps.push(v); vals.push(lam);
+      for (let a = 0; a < p; a++) for (let b = 0; b < p; b++) C[a][b] -= lam * v[a] * v[b];
+    }
+    return { components: comps, explained: vals.map((l) => l / total), scores: Z.map((r) => comps.map((v) => r.reduce((s, x, j) => s + x * v[j], 0))) };
+  };
+
+  // Best single mean-shift split by Welch t, using prefix sums. Split τ: before = x[0,τ), after = x[τ,n).
+  stats.meanShift = function (x, minBefore = 30, minAfter = 14) {
+    const n = x.length, S = new Float64Array(n + 1), Q = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) { S[i + 1] = S[i] + x[i]; Q[i + 1] = Q[i] + x[i] * x[i]; }
+    let best = null;
+    for (let tau = minBefore; tau <= n - minAfter; tau++) {
+      const n1 = tau, n2 = n - tau;
+      const m1 = S[tau] / n1, m2 = (S[n] - S[tau]) / n2;
+      const v1 = Math.max(0, (Q[tau] - n1 * m1 * m1) / (n1 - 1)), v2 = Math.max(0, (Q[n] - Q[tau] - n2 * m2 * m2) / (n2 - 1));
+      const se = Math.sqrt(v1 / n1 + v2 / n2);
+      const t = se > 0 ? (m2 - m1) / se : 0;
+      if (!best || Math.abs(t) > Math.abs(best.t)) best = { tau, t, before: m1, after: m2, delta: m2 - m1 };
+    }
+    return best;
+  };
+  // Two-sided Page–Hinkley drift detector (Page 1954; Hinkley 1971).
+  stats.pageHinkley = function (delta = 0.005, lambda = 0.2) {
+    const s = { n: 0, mean: 0, up: 0, minUp: 0, dn: 0, maxDn: 0 };
+    return {
+      update(x) {
+        s.n++; s.mean += (x - s.mean) / s.n;
+        s.up += x - s.mean - delta; s.minUp = Math.min(s.minUp, s.up);
+        s.dn += x - s.mean + delta; s.maxDn = Math.max(s.maxDn, s.dn);
+        const up = s.up - s.minUp > lambda, dn = s.maxDn - s.dn > lambda;
+        if (up || dn) { const dir = up ? 'up' : 'down'; Object.assign(s, { n: 0, mean: 0, up: 0, minUp: 0, dn: 0, maxDn: 0 }); return dir; }
+        return null;
+      },
+      state: s,
+    };
+  };
+  // Fixed-share Hedge (Herbster & Warmuth 1998): exponential weights plus share-back to uniform.
+  stats.fixedShare = function (k, eta = 10, alpha = 0.03, w0) {
+    let w = w0 ? w0.slice() : new Array(k).fill(1 / k);
+    return {
+      get w() { return w.slice(); },
+      update(loss) {
+        const v = w.map((x, i) => x * Math.exp(-eta * loss[i]));
+        const s = U.sum(v) || 1;
+        w = v.map((x) => (1 - alpha) * x / s + alpha / k);
+        return w.slice();
+      },
+    };
+  };
+  stats.wape = (y, f) => { let e = 0, s = 0; for (let i = 0; i < y.length; i++) { e += Math.abs(y[i] - f[i]); s += Math.abs(y[i]); } return s > 0 ? e / s : 0; };
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
+    stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun },
   };
 });
