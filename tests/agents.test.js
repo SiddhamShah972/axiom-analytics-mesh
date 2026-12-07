@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { A, prepared } = require('./helpers.js');
+const { A, prepared, state } = require('./helpers.js');
 const G = A._agents;
 
 const overlaps = (inc, t, dates) => inc.startDate <= t.end && t.start <= inc.endDate &&
@@ -8,7 +8,14 @@ const overlaps = (inc, t, dates) => inc.startDate <= t.end && t.start <= inc.end
 
 test('retail: Oracle ensemble beats seasonal naive on fold B with calibrated coverage', () => {
   const { ctx } = prepared('retail');
-  const o = G.oracleRun(ctx, null, []);
+  // Without interventions the ensemble must beat naive or fall back to the best single model (the safeguard).
+  const base = G.oracleRun(ctx, null, []);
+  assert.ok(base.ensemble.beatsNaive || base.ensemble.fallback, 'baseline neither beats naive nor falls back');
+  if (base.ensemble.fallback) assert.ok(base.models.some((m) => m.weight === 1 && m.wapeB === Math.min(...base.models.map((x) => x.wapeB))));
+  // As run() does: with Tectonic's verified break steps the ensemble beats naive on the honest fold (SPEC §10.2).
+  const steps = state('retail').breaks.steps;
+  assert.ok(steps.length >= 1);
+  const o = G.oracleRun(ctx, null, steps);
   assert.strictEqual(o.h, 28);
   assert.ok(o.ensemble.wapeB < o.ensemble.naiveWapeB, `${o.ensemble.wapeB} vs ${o.ensemble.naiveWapeB}`);
   assert.ok(o.coverage.measured >= 0.75 && o.coverage.measured <= 1);

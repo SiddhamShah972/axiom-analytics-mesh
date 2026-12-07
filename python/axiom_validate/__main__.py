@@ -33,10 +33,6 @@ TOL_HW_PP = 0.015
 TOL_IF_RECALL = 0.10
 TOL_SIL = 0.05
 TOL_MONEY = 0.005  # SQL vs engine sums: equal to the cent
-# Holt-Winters is held to the 1.5 pp tolerance on the retail forecasting demo. On the bank demo, an
-# injected fraud spike sits on the last training day, so the fitted parameters (not the algorithm)
-# decide the error; that comparison is reported as INFO. See docs/DECISIONS.md.
-HW_SCOPE = {"retail"}
 
 rows_out: list[tuple] = []
 
@@ -142,25 +138,69 @@ def wape(a: np.ndarray, f: np.ndarray) -> float:
     return float(np.sum(np.abs(a - f)) / max(1e-12, np.sum(np.abs(a))))
 
 
+def hw_forecast(l: float, b: float, season: np.ndarray, phi: float, h: int, m: int) -> np.ndarray:
+    """ETS forecast from final states: l + (phi + ... + phi^k) b + the latest seasonal state for that weekday.
+    season[j] is the state for observation n + j (mod m)."""
+    damp = np.cumsum(phi ** np.arange(1, h + 1))
+    return l + damp * b + np.array([season[k % m] for k in range(h)])
+
+
+def robust_hw(y: np.ndarray, hw: dict, p: dict) -> np.ndarray:
+    """Huber-robust Holt-Winters (Gelper, Fried & Croux 2010), written from the paper: the one-step error is
+    clipped at k robust scales; the scale follows sigma^2 <- 0.1 rho(e) + 0.9 sigma^2 and starts from the MAD
+    of the first two seasons' residuals around the initial level + season."""
+    m, phi, k = hw["m"], hw["phi"], p["k"]
+    l, b, s = hw["init"]["level"], hw["init"]["trend"], np.array(hw["init"]["seasonal"], dtype=float)
+    r0 = y[:2 * m] - (l + s[np.arange(2 * m) % m])
+    sig = 1.4826 * np.median(np.abs(r0 - np.median(r0)))
+    for t, yt in enumerate(y):
+        i = t % m
+        e = yt - (l + phi * b + s[i])
+        e = float(np.clip(e / sig, -k, k)) * sig
+        sig = np.sqrt(0.1 * e * e + 0.9 * sig * sig)
+        l1 = l + phi * b + p["alpha"] * e
+        b = phi * b + p["beta"] * (l1 - l - phi * b)
+        s[i] += p["gamma"] * e
+        l = l1
+    n = len(y)
+    return hw_forecast(l, b, np.array([s[(n + j) % m] for j in range(m)]), phi, hw["h"], m)
+
+
 def check_hw(key: str, R: dict) -> None:
     hw = R["holtWinters"]
     if not hw:
         return
     y = np.array(R["daily"]["target"], dtype=float)
-    end, h = hw["end"], hw["h"]
-    model = ExponentialSmoothing(y[:end], trend="add", damped_trend=True, seasonal="add",
-                                 seasonal_periods=hw["m"], initialization_method="estimated")
-    fit = model.fit(optimized=True)
-    ref = wape(y[end:end + h], fit.forecast(h))
-    diff = abs(ref - hw["wapeB"])
-    p = fit.params
-    chosen = f"statsmodels α={p['smoothing_level']:.2f} β={p['smoothing_trend']:.2f} γ={p['smoothing_seasonal']:.2f}; engine α={hw['alpha']} β={hw['beta']} γ={hw['gamma']}"
-    if key in HW_SCOPE:
-        check("Holt-Winters fold-B WAPE", key, hw["wapeB"], ref, diff, TOL_HW_PP, diff <= TOL_HW_PP, chosen)
-    else:
-        check("Holt-Winters fold-B WAPE", key, hw["wapeB"], ref, diff, TOL_HW_PP, None, "fraud spike at fold edge; " + chosen)
-    # the engine's own forecast must reproduce the WAPE it reports
-    own = wape(y[end:end + h], np.array(hw["forecast"]))
+    end, h, m, phi = hw["end"], hw["h"], hw["m"], hw["phi"]
+    yt, ya = y[:end], y[end:end + h]
+    # (a) exact: the classic recursion with the engine's parameters and starting values, run by statsmodels
+    c = hw["classic"]
+    sm = ExponentialSmoothing(yt, trend="add", damped_trend=True, seasonal="add", seasonal_periods=m,
+                              initialization_method="known", initial_level=hw["init"]["level"],
+                              initial_trend=hw["init"]["trend"], initial_seasonal=np.array(hw["init"]["seasonal"]))
+    r = sm.fit(smoothing_level=c["alpha"], smoothing_trend=c["beta"], smoothing_seasonal=c["gamma"],
+               damping_trend=phi, optimized=False)
+    # statsmodels' own forecast() reuses the pre-update seasonal state at horizons m, 2m, ...; build the ETS
+    # forecast from its final level, trend and seasonal states instead (docs/DECISIONS.md).
+    ref = hw_forecast(r.level[-1], r.trend[-1], np.asarray(r.season[-m:]), phi, h, m)
+    rel = float(np.max(np.abs(ref - np.array(c["forecast"])) / np.abs(ref)))
+    check("Holt-Winters = statsmodels, fixed params", key, "", "", rel, 1e-9, rel <= 1e-9,
+          f"max rel. forecast diff; α={c['alpha']} β={c['beta']} γ={c['gamma']} φ={phi}")
+    # (b) the robust update Oracle uses, re-implemented independently
+    rb = hw["robust"]
+    rel = float(np.max(np.abs(robust_hw(yt, hw, rb) - np.array(rb["forecast"])) / np.abs(np.array(rb["forecast"]))))
+    check("Robust Holt-Winters (Huber k=2) reproduces", key, "", "", rel, 1e-9, rel <= 1e-9, "independent numpy implementation")
+    # (c) accuracy vs statsmodels' optimised fit: the engine may not be more than 1.5 pp worse (SPEC §9)
+    opt = ExponentialSmoothing(yt, trend="add", damped_trend=True, seasonal="add", seasonal_periods=m,
+                               initialization_method="estimated").fit(optimized=True)
+    ref_w = wape(ya, opt.forecast(h))
+    p = opt.params
+    diff = hw["wapeB"] - ref_w
+    note = (f"engine {'better' if diff < 0 else 'worse'} by {abs(diff) * 100:.2f} pp; statsmodels α={p['smoothing_level']:.2f} "
+            f"β={p['smoothing_trend']:.2f} γ={p['smoothing_seasonal']:.2f} φ={p['damping_trend']:.3f}")
+    check("Holt-Winters fold-B WAPE vs statsmodels", key, hw["wapeB"], ref_w, diff, TOL_HW_PP, diff <= TOL_HW_PP, note)
+    # (d) the robust forecast is the one Oracle scored
+    own = wape(ya, np.array(rb["forecast"]))
     check("Holt-Winters reported WAPE reproduces", key, hw["wapeB"], own, abs(own - hw["wapeB"]), 1e-9, abs(own - hw["wapeB"]) <= 1e-9)
 
 

@@ -104,7 +104,7 @@ Every message is `{step, from, to, topic, text, data, dialogue?}`, where `to` is
 |---|---|---|
 | Regression | OLS from normal equations, equilibrated before Gauss–Jordan inversion; Student-t p-values via the incomplete beta function | Exact, transparent and cheap at k ≈ 30. Equilibration keeps the system well conditioned without the bias of a ridge (DECISIONS 20). Matches statsmodels to ~1e-8. |
 | Drivers | Fixed-effects log-log regression (entity and category dummies, weekday, Fourier season, trend) | Coefficients read directly as elasticities. The fixed effects absorb level differences, so price is not confounded with category. |
-| Forecast | Seasonal naive, weekday moving average, damped Holt-Winters (Gardner & McKenzie 1985), regression with interventions; weights ∝ exp(−4·WAPE/best) learned on fold A | Diverse, fast models. A two-fold honest backtest, where weights are learned on A and scored on B, prevents the ensemble from grading itself. |
+| Forecast | Seasonal naive, weekday moving average, damped Holt-Winters in error-correction form (Gardner & McKenzie 1985) with Huber-robust updates (Gelper, Fried & Croux 2010), regression with interventions; weights ∝ exp(−4·WAPE/best) learned on fold A | Diverse, fast models. A two-fold honest backtest, where weights are learned on A and scored on B, prevents the ensemble from grading itself. Robust updates stop one spike on the last training day from moving the level, trend and season (DECISIONS 23). |
 | Uncertainty | Split conformal: the 90% quantile of fold-A relative residuals | Distribution-free, with coverage measured on fold B rather than assumed. |
 | Breaks | Welch t on raw daily segment shares, with size and persistence screens and a mirror filter | Shares cancel market-wide moves. Raw shares avoid the inflated t of smoothed series (DECISIONS 8). |
 | Incidents | Robust z: actual vs the median of the same weekday 1–4 weeks earlier, scaled by MAD; adjacent flags merged | Robust to the incidents themselves and to weekly seasonality, with no model fit per series. |
@@ -118,7 +118,7 @@ Every message is `{step, from, to, topic, text, data, dialogue?}`, where `to` is
 
 `scripts/export-data.js` writes the demo CSVs and `data/engine_results.json`. `python -m axiom_validate` (run from `python/`) rebuilds the following from the CSVs and compares them with the engine:
 - the Lens design matrix, refitted with statsmodels;
-- Holt-Winters (statsmodels);
+- Holt-Winters: the recursion against statsmodels with fixed parameters, the robust update against an independent numpy version, and held-out error against statsmodels' optimised fit;
 - the isolation-forest features, scored with scikit-learn;
 - silhouettes and an independent k-means (scikit-learn);
 - the audit chain (`hashlib`);

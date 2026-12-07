@@ -837,45 +837,56 @@
     };
   };
 
-  // Holt–Winters additive with damped trend (Gardner & McKenzie 1985), season m.
+  // Holt–Winters additive with damped trend (Gardner & McKenzie 1985), season m, in the ETS error-correction
+  // form used by statsmodels (seasonal update uses l_{t−1} + φ·b_{t−1}). With p.k set, each one-step error is
+  // Huber-clipped at k robust scales before the update (robust Holt–Winters, Gelper, Fried & Croux 2010), so a
+  // single spike (an outage, a fraud burst) does not drag the level; the scale is a robust EWMA (λ = 0.1).
   stats.hwInit = function (y, m) {
     const s1 = U.mean(y.slice(0, m)), s2 = y.length >= 2 * m ? U.mean(y.slice(m, 2 * m)) : s1;
     return { l: s1, b: (s2 - s1) / m, s: U.range(m).map((i) => y[i] - s1) };
   };
+  const hwScale0 = (y, st, m) => {
+    const r = y.slice(0, 2 * m).map((v, i) => v - (st.l + st.s[i % m]));
+    return 1.4826 * U.mad(r) || U.std(y.slice(0, 2 * m)) || 1;
+  };
   stats.hwFit = function (y, p) {
     const m = p.m || 7, phi = p.phi === undefined ? 0.98 : p.phi;
     const st = stats.hwInit(y, m);
-    let { l, b } = st; const s = st.s.slice();
-    let sse = 0; const fitted = new Array(y.length);
+    const f = { alpha: p.alpha, beta: p.beta, gamma: p.gamma, phi, m, k: p.k || 0, l: st.l, b: st.b, s: st.s.slice(), sig: p.k ? hwScale0(y, st, m) : 1, n: 0, sse: 0 };
+    const fitted = new Array(y.length);
     for (let t = 0; t < y.length; t++) {
-      const si = t % m, f = l + phi * b + s[si];
-      fitted[t] = f;
-      if (t >= m) sse += (y[t] - f) * (y[t] - f);
-      const l1 = p.alpha * (y[t] - s[si]) + (1 - p.alpha) * (l + phi * b);
-      b = p.beta * (l1 - l) + (1 - p.beta) * phi * b;
-      s[si] = p.gamma * (y[t] - l1) + (1 - p.gamma) * s[si];
-      l = l1;
+      fitted[t] = f.l + phi * f.b + f.s[t % m];
+      const e = hwStepCore(f, y[t]);
+      if (t >= m) f.sse += e * e;
     }
-    return { alpha: p.alpha, beta: p.beta, gamma: p.gamma, phi, m, l, b, s, n: y.length, sse, fitted };
+    f.fitted = fitted;
+    return f;
   };
+  // ETS additive-damped recursion (Hyndman et al. 2008, Table 2.1): with error e = y − (l + φb + s),
+  // l' = l + φb + αe; b' = φb + β(l' − l − φb); s' = s + γe  ≡ γ(y − l − φb) + (1−γ)s.
+  function hwStepCore(f, yt) {
+    const si = f.n % f.m, phi = f.phi;
+    let e = yt - (f.l + phi * f.b + f.s[si]);
+    if (f.k) { const c = Math.max(-f.k, Math.min(f.k, e / f.sig)); e = c * f.sig; f.sig = Math.sqrt(0.1 * e * e + 0.9 * f.sig * f.sig); }
+    const l1 = f.l + phi * f.b + f.alpha * e;
+    f.b = phi * f.b + f.beta * (l1 - f.l - phi * f.b);
+    f.s[si] += f.gamma * e;
+    f.l = l1; f.n++;
+    return e;
+  }
   stats.hwForecast = function (fit, h) {
     const out = []; let damp = 0;
     for (let k = 1; k <= h; k++) { damp += Math.pow(fit.phi, k); out.push(fit.l + damp * fit.b + fit.s[(fit.n + k - 1) % fit.m]); }
     return out;
   };
   // One recursive update of a fitted HW state with a new observation (streaming).
-  stats.hwStep = function (fit, yt) {
-    const si = fit.n % fit.m, phi = fit.phi;
-    const l1 = fit.alpha * (yt - fit.s[si]) + (1 - fit.alpha) * (fit.l + phi * fit.b);
-    fit.b = fit.beta * (l1 - fit.l) + (1 - fit.beta) * phi * fit.b;
-    fit.s[si] = fit.gamma * (yt - l1) + (1 - fit.gamma) * fit.s[si];
-    fit.l = l1; fit.n++;
-    return fit;
-  };
-  stats.hwGrid = function (y, m = 7, phi = 0.98) {
+  stats.hwStep = function (fit, yt) { hwStepCore(fit, yt); return fit; };
+  // Grid search on (robust) one-step SSE. k = 2 is the Huber constant of Gelper, Fried & Croux (2010); k = 0 = classic.
+  stats.HW_K = 2;
+  stats.hwGrid = function (y, m = 7, phi = 0.98, k = stats.HW_K) {
     let best = null;
     for (const alpha of [0.1, 0.3, 0.5]) for (const beta of [0.01, 0.05, 0.15]) for (const gamma of [0.05, 0.15, 0.3]) {
-      const f = stats.hwFit(y, { alpha, beta, gamma, phi, m });
+      const f = stats.hwFit(y, { alpha, beta, gamma, phi, m, k });
       if (!best || f.sse < best.sse) best = f;
     }
     return best;
@@ -1513,22 +1524,33 @@
       const f = lensFit(ctx, model.drivers.map((d) => d.name), rows);
       const d = f && f.drivers.find((x) => x.name === spend.name);
       if (!d) continue;
-      let R = 0, S = 0;
-      for (let i = 0; i < ctx.rows.length; i++) if (ctx.rowDay[i] >= n - 28 && String(ctx.rows[i][cfg.group]) === g) { R += ctx.rows[i][cfg.target] || 0; S += ctx.rows[i][spend.name] || 0; }
-      R *= 365 / 28; S *= 365 / 28;
+      let R = 0, S = 0, GP = 0;
+      const hasGP = ctx.rows[0] && typeof ctx.rows[0].gross_profit === 'number' && cfg.target !== 'gross_profit';
+      for (let i = 0; i < ctx.rows.length; i++) if (ctx.rowDay[i] >= n - 28 && String(ctx.rows[i][cfg.group]) === g) { R += ctx.rows[i][cfg.target] || 0; S += ctx.rows[i][spend.name] || 0; if (hasGP) GP += ctx.rows[i].gross_profit || 0; }
+      R *= 365 / 28; S *= 365 / 28; GP *= 365 / 28;
+      const margin = hasGP && R > 0 ? U.clamp(GP / R, 0, 1) : 1; // lost revenue valued at gross margin (1 = no cost data: conservative)
       const incRev = d.beta * Math.log(1.1) * R, incSpend = 0.1 * S;
       const roi = incSpend ? incRev / incSpend - 1 : 0;
       const curve = U.range(21).map((i) => { const mlt = 0.5 + i * 0.05; return { mult: mlt, spend: S * mlt, revenue: R * Math.pow(mlt, d.beta) }; });
-      res.push({ group: g, beta: d.beta, se: d.se, p: d.p, ci: d.ci, revenue: R, spend: S, incRevenue: incRev, incSpend, roi, mroi: S ? d.beta * R / S : 0, ciExcludesZero: d.ci[0] > 0 || d.ci[1] < 0, curve });
+      res.push({ group: g, beta: d.beta, se: d.se, p: d.p, ci: d.ci, revenue: R, spend: S, margin, incRevenue: incRev, incSpend, roi, mroi: S ? d.beta * R / S : 0, ciExcludesZero: d.ci[0] > 0 || d.ci[1] < 0, curve });
     }
     if (res.length < 2) return res.length ? { driver: spend.name, groupDim: cfg.group, groups: res, recommendation: null } : null;
     const sorted = res.slice().sort((a, b) => a.roi - b.roi), lo = sorted[0], hi = sorted[sorted.length - 1];
     const moved = 0.1 * lo.spend;
     const gainHi = hi.revenue * (Math.pow(1 + moved / hi.spend, hi.beta) - 1), lossLo = lo.revenue * (1 - Math.pow(0.9, lo.beta));
+    // When even the best group is below break-even, every extra dollar loses money: trimming the
+    // least productive group's budget beats reallocating it. Net = spend saved − gross profit lost.
+    let trim = null;
+    if (hi.roi < 0) {
+      const saved = 0.1 * lo.spend, lost = lo.revenue * (1 - Math.pow(0.9, lo.beta)), lostHi = lo.revenue * (1 - Math.pow(0.9, Math.max(lo.beta, lo.ci[1])));
+      trim = { group: lo.group, saved, revenueLost: lost, margin: lo.margin, net: saved - lost * lo.margin, netLo: saved - lostHi * lo.margin,
+        formula: '0.1 × S_' + lo.group + ' − R_' + lo.group + '·(1 − 0.9^β)·margin = ' + U.round(saved, 0) + ' − ' + U.round(lost, 0) + ' × ' + lo.margin.toFixed(3) + ' (β = ' + lo.beta.toFixed(3) + ')' };
+    }
     return {
       driver: spend.name, groupDim: cfg.group, groups: res,
       recommendation: { from: lo.group, to: hi.group, moved, gain: gainHi - lossLo, gainHi, lossLo,
         formula: 'R_' + hi.group + '·((1+ΔS/S_' + hi.group + ')^β − 1) − R_' + lo.group + '·(1 − 0.9^β), ΔS = 10% of ' + lo.group + ' spend' },
+      trim,
     };
   }
 
@@ -1772,7 +1794,12 @@
     }));
     // 3. marketing ROI reallocation
     const roi = state.drivers && state.drivers.roi;
-    if (roi && roi.recommendation) {
+    if (roi && roi.trim) {
+      const t = roi.trim, g = roi.groups.find((x) => x.group === t.group);
+      add({ title: 'Trim 10% of ' + roi.driver + ' in ' + roi.groupDim + '=' + t.group + ' (marginal ROI ' + U.fmtPct(g.roi, 0) + ': every region is below break-even)',
+        owner: 'Marketing', period: '/yr', impact: Math.max(0, t.net), confidence: g.verdict && g.verdict.status === 'verified' ? 0.65 : 0.4, evidence: roi.groups.map((x) => x.findingId), kind: 'roi',
+        formula: t.formula + ' = ' + $(t.net) + '/yr net (spend saved ' + $(t.saved) + ', revenue lost ' + $(t.revenueLost) + ' at ' + (t.margin * 100).toFixed(1) + '% gross margin; at the upper 95% bound of β: ' + $(t.netLo) + ')' });
+    } else if (roi && roi.recommendation) {
       const r = roi.recommendation, gFrom = roi.groups.find((g) => g.group === r.from), gTo = roi.groups.find((g) => g.group === r.to);
       const ok = gFrom.verdict && gTo.verdict && gFrom.verdict.status === 'verified' && gTo.verdict.status === 'verified';
       add({ title: 'Move 10% of ' + roi.driver + ' from ' + roi.groupDim + '=' + r.from + ' (ROI ' + U.fmtPct(gFrom.roi, 0) + ') to ' + r.to + ' (ROI ' + U.fmtPct(gTo.roi, 0) + ')',
@@ -1915,7 +1942,8 @@
         const r = dr.roi;
         e('drivers.roi', 'Marginal ROI of ' + r.driver + ' by ' + r.groupDim + ': incremental ' + tgt + ' from +10% spend (β·ln 1.1·revenue) per incremental dollar, minus 1.',
           'Bar = incremental revenue per extra $1 of spend ($1 = break-even; pink = best); grey label = ROI and elasticity β with its significance.',
-          r.recommendation ? 'Moving 10% of ' + r.recommendation.from + "'s budget to " + r.recommendation.to + ' adds ' + $(r.recommendation.gain) + '/yr.' : 'Only one group could be fitted.');
+          r.trim ? 'Every ' + r.groupDim + ' is below break-even (best ' + U.fmtPct(Math.max(...r.groups.map((g) => g.roi)), 0) + '); trimming 10% of ' + r.trim.group + "'s budget nets " + $(r.trim.net) + '/yr after the gross profit it loses.'
+            : r.recommendation ? 'Moving 10% of ' + r.recommendation.from + "'s budget to " + r.recommendation.to + ' adds ' + $(r.recommendation.gain) + '/yr.' : 'Only one group could be fitted.');
         e('drivers.curve', 'Response curve: annual ' + tgt + ' as ' + r.driver + ' scales from 50% to 150% of today, per ' + r.groupDim + '.',
           'Each line = a group; curvature = diminishing returns (revenue ∝ spend^β, β < 1); dot = today.',
           'Every extra dollar returns less; ' + r.groups.slice().sort((a, b) => b.roi - a.roi)[0].group + ' has the steepest curve today.');
@@ -2134,7 +2162,7 @@
     fc.findingId = 'F-fc';
     fc.verdict = judge({ id: 'F-fc', type: 'forecast', agent: 'oracle', title: 'Forecast ensemble vs naive' }, critic.forecast(fc), 'oracle');
     if (roi) roi.groups.forEach((g) => { g.findingId = 'F-roi-' + g.group; g.verdict = judge({ id: g.findingId, type: 'roi', agent: 'lens', title: 'ROI ' + roi.groupDim + '=' + g.group }, critic.roi(g), 'lens'); });
-    if (roi) say('lens', 'strategist', 'roi.ready', 'Lens: ' + roi.driver + ' ROI by ' + roi.groupDim + ' — ' + roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (roi.recommendation ? '; moving 10% from ' + roi.recommendation.from + ' to ' + roi.recommendation.to + ' gains ' + U.fmtMoney(roi.recommendation.gain) + '/yr' : '') + '.');
+    if (roi) say('lens', 'strategist', 'roi.ready', 'Lens: ' + roi.driver + ' ROI by ' + roi.groupDim + ' — ' + roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (roi.trim ? '; all below break-even, so trimming 10% of ' + roi.trim.group + ' nets ' + U.fmtMoney(roi.trim.net) + '/yr' : roi.recommendation ? '; moving 10% from ' + roi.recommendation.from + ' to ' + roi.recommendation.to + ' gains ' + U.fmtMoney(roi.recommendation.gain) + '/yr' : '') + '.');
     const gt = evaluateTruth(ctx, quality, incidents, bItems);
     // 8. assemble state; Strategist and Narrator work from it
     const costCol = ctx.rows[0] && typeof ctx.rows[0].cost === 'number' ? 'cost' : null;
@@ -2304,7 +2332,7 @@
     if (/segment|cluster/.test(t) && state.segments)
       return out(state.segments.k + ' segments of ' + state.segments.entity.join(' × ') + ' (silhouette ' + state.segments.silhouette.toFixed(2) + '): ' + state.segments.clusters.map((c) => '"' + c.name + '" ' + c.size + ' (' + Math.round(c.share * 100) + '% of ' + cfg.target + ')').join(', ') + '.', 'segments', 'segments');
     if (/roi|marketing/.test(t))
-      return out(dr && dr.roi ? 'Marginal ROI of ' + dr.roi.driver + ': ' + dr.roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (dr.roi.recommendation ? '. Moving 10% of ' + dr.roi.recommendation.from + "'s budget to " + dr.roi.recommendation.to + ' adds ' + $(dr.roi.recommendation.gain) + '/yr.' : '.') : 'No spend-like driver in this dataset, so ROI is not available.', 'drivers', 'roi');
+      return out(dr && dr.roi ? 'Marginal ROI of ' + dr.roi.driver + ': ' + dr.roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (dr.roi.trim ? '. Every group is below break-even: trimming 10% of ' + dr.roi.trim.group + "'s budget nets " + $(dr.roi.trim.net) + '/yr after lost gross profit.' : dr.roi.recommendation ? '. Moving 10% of ' + dr.roi.recommendation.from + "'s budget to " + dr.roi.recommendation.to + ' adds ' + $(dr.roi.recommendation.gain) + '/yr.' : '.') : 'No spend-like driver in this dataset, so ROI is not available.', 'drivers', 'roi');
     if (/why|driver|cause|change/.test(t) && dr && dr.attribution) {
       const a = dr.attribution, mv = a.movers.slice(0, 3);
       return out(cfg.target + ' moved ' + U.fmtPct(a.pct) + ' (' + $(a.delta) + ') in the last 28 days vs the prior 28. Biggest movers: ' + mv.map((x) => x.dim + '=' + x.value + ' ' + $(x.delta)).join(', ') + '.' + (a.mix ? ' Split: volume ' + $(a.mix.volume) + ', mix ' + $(a.mix.mix) + ', rate ' + $(a.mix.rate) + '.' : ''), 'drivers', 'why');

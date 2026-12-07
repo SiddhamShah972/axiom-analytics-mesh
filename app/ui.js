@@ -128,7 +128,7 @@
   // HTML bar rows with % widths. rows: {label, value, display, cls ('acc'|'ink'|''), tick (0..1), title}
   function barRows(rows, max) {
     const mx = max || Math.max(...rows.map((r) => Math.abs(r.value)), 1e-9);
-    return '<div class="rows">' + rows.map((r) => '<div class="row" title="' + esc(r.title || '') + '"><div>' + esc(r.label) + (r.sub ? '<div class="small muted">' + esc(r.sub) + '</div>' : '') + '</div><div class="track"><div class="fill ' + (r.cls || '') + '" style="width:' + Math.max(0.5, Math.min(100, (Math.abs(r.value) / mx) * 100)).toFixed(1) + '%"></div>' + (r.tick !== undefined ? '<div class="tick" style="left:calc(' + (r.tick * 100).toFixed(1) + '% - 1px)"></div>' : '') + '<span class="val">' + esc(r.display) + '</span></div></div>').join('') + '</div>';
+    return '<div class="rows">' + rows.map((r) => '<div class="row" title="' + esc(r.title || '') + '"><div>' + esc(r.label) + (r.sub ? '<div class="small muted">' + esc(r.sub) + '</div>' : '') + '</div><div class="track"><div class="fill ' + (r.cls || '') + '" style="width:' + Math.max(0.5, Math.min(100, (Math.abs(r.value) / mx) * 100)).toFixed(1) + '%"></div>' + (r.tick !== undefined ? '<div class="tick" style="left:calc(' + (r.tick * 100).toFixed(1) + '% - 1px)"></div>' : '') + '<span class="val"' + (r.tick !== undefined ? ' style="right:calc(' + (100 - r.tick * 100).toFixed(1) + '% + 6px)"' : '') + '>' + esc(r.display) + '</span></div></div>').join('') + '</div>';
   }
   function legend(items) { return '<div class="legend">' + items.map((it) => '<span class="' + (it.dot ? 'dot' : '') + '" style="--c:' + it.color + '">' + esc(it.label) + '</span>').join('') + '</div>'; }
   // generic hover tooltips for SVG marks carrying data-tip
@@ -652,9 +652,9 @@
     }
     if (roi) {
       const bestG = roi.groups.slice().sort((a, b) => b.roi - a.roi)[0];
-      cells.push(span(6, card('drivers.roi', 'Marginal ROI of ' + roi.driver + ' is highest in ' + roi.groupDim + '=' + bestG.group + ' (' + pct(bestG.roi, 0) + ')', 'per incremental dollar, +10% spend',
+      cells.push(span(6, card('drivers.roi', (roi.trim ? 'No ' + roi.groupDim + ' earns back an extra dollar of ' + roi.driver + ' — best is ' + bestG.group + ' at ' + money(1 + bestG.roi) + ' per $1' : 'Marginal ROI of ' + roi.driver + ' is highest in ' + roi.groupDim + '=' + bestG.group + ' (' + pct(bestG.roi, 0) + ')'), 'per incremental dollar, +10% spend',
         barRows(roi.groups.map((g) => ({ label: g.group, sub: 'ROI ' + pct(g.roi, 0) + ' · β ' + g.beta.toFixed(3) + (g.ciExcludesZero ? ' (sig.)' : ' (n.s.)'), value: Math.max(0, 1 + g.roi), display: U.fmtMoney(Math.max(0, 1 + g.roi), cur2()) + ' per $1', cls: g === bestG ? 'acc' : '', tick: 1 / roiMax(roi) })), roiMax(roi)) +
-        (roi.recommendation ? '<p class="small">Move 10% of ' + esc(roi.recommendation.from) + "'s budget (" + money(roi.recommendation.moved) + ') to ' + esc(roi.recommendation.to) + ': <b>' + money(roi.recommendation.gain) + '/yr</b>.</p><div class="formula">' + esc(roi.recommendation.formula) + '</div>' : ''))));
+        (roi.trim ? '<p class="small">Every ' + esc(roi.groupDim) + ' is below break-even. Trim 10% of ' + esc(roi.trim.group) + "'s budget (" + money(roi.trim.saved) + '/yr): <b>' + money(roi.trim.net) + '/yr</b> net of the gross profit it loses.</p><div class="formula">' + esc(roi.trim.formula) + '</div>' : '') + (!roi.trim && roi.recommendation ? '<p class="small">Move 10% of ' + esc(roi.recommendation.from) + "'s budget (" + money(roi.recommendation.moved) + ') to ' + esc(roi.recommendation.to) + ': <b>' + money(roi.recommendation.gain) + '/yr</b>.</p><div class="formula">' + esc(roi.recommendation.formula) + '</div>' : ''))));
       cells.push(span(6, card('drivers.curve', 'Diminishing returns: each extra dollar of ' + roi.driver + ' returns less', 'annual ' + tgt + ' vs spend multiple', '<div class="chart" data-plot="curve"></div>')));
     }
     if (wf) cells.push(wf);

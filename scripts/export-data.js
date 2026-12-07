@@ -50,9 +50,12 @@ for (const [key, ds] of Object.entries(sets)) {
       n: md.n, r2: r6(md.r2),
     } : null,
     holtWinters: hw ? (() => {
-      const end = agg.n - fc.h, y = agg.overall[cfg.target], g = A.stats.hwGrid(y.slice(0, end)), init = A.stats.hwInit(y.slice(0, end), 7);
-      return { h: fc.h, end, m: 7, phi: g.phi, alpha: g.alpha, beta: g.beta, gamma: g.gamma, init: { level: r6(init.l), trend: r6(init.b), seasonal: init.s.map(r6) },
-        forecast: A.stats.hwForecast(g, fc.h).map(r6), wapeB: r6(hw.wapeB), naiveWapeB: r6(fc.ensemble.naiveWapeB) };
+      // classic: the plain recursion (k = 0) for an exact fixed-parameter check against statsmodels;
+      // robust: what Oracle actually uses (Huber k = stats.HW_K), compared on accuracy.
+      const end = agg.n - fc.h, y = agg.overall[cfg.target].slice(0, end), init = A.stats.hwInit(y, 7);
+      const fit = (k) => { const g = A.stats.hwGrid(y, 7, 0.98, k); return { k, alpha: g.alpha, beta: g.beta, gamma: g.gamma, forecast: A.stats.hwForecast(g, fc.h).map(r6) }; };
+      return { h: fc.h, end, m: 7, phi: 0.98, init: { level: r6(init.l), trend: r6(init.b), seasonal: init.s.map(r6) },
+        classic: fit(0), robust: fit(A.stats.HW_K), wapeB: r6(hw.wapeB), naiveWapeB: r6(fc.ensemble.naiveWapeB) };
     })() : null,
     iforest: ev ? {
       features: st.anomalies.iforest.features, trees: 100, sample: 256, nFlagged: st.anomalies.iforest.nFlagged,

@@ -43,18 +43,18 @@ The demo datasets are generated with injected incidents and fraud, so AXIOM's fi
 | Competitor entry, West (E) | Structural break in West's revenue share on 2026-03-09 (injected 03-07): −14.4% share, t = −60, persistent for 108 days, and it also shows in stores S7 and S8. That is **$1.00M/yr at risk**. |
 
 - **Precision.** All verified incidents are real (100%). The Critic rejected 98% of the first pass as immaterial or market-wide, and Hawk raised its threshold from z 4.00 to 4.25 and re-scanned.
-- **Forecast.** The ensemble's error on the held-out 28 days is **1.37% WAPE vs 1.63% for seasonal naive (16% better)**. The 90% conformal band covered 27 of 28 days.
-- **Drivers.** Units elasticity to price is **−1.18** (p = 1e-11), so demand is price-elastic. Marketing elasticity is **+0.058** (p < 1e-45). Marginal marketing ROI is negative in every region (−36% to −51%): each extra dollar of spend returns less than a dollar.
-- **Learning.** Over a 140-day replay, the adaptive pipeline's error is **1.54% vs 1.85% static (17% lower)**. 4 drift alarms fired, one of them 13 days after the injected competitor entry.
-- **Value identified.** **$1.46M**: $1.42M/yr recurring plus $39.5k one-off losses. It includes $87.7k of working capital freed by the better forecast and a marketing reallocation from East to North.
+- **Forecast.** The ensemble's error on the held-out 28 days is **1.26% WAPE vs 1.63% for seasonal naive (23% better)**. The 90% conformal band covered 27 of 28 days.
+- **Drivers.** Units elasticity to price is **−1.18** (p = 1e-11), so demand is price-elastic. Marketing elasticity is **+0.058** (p < 1e-45). Marginal marketing ROI is negative in every region (−36% to −51%): each extra dollar of spend returns less than a dollar, so the Strategist recommends trimming 10% of the weakest region's budget (East) rather than moving money between regions.
+- **Learning.** Over a 140-day replay, the adaptive pipeline's error is **1.50% vs 1.86% static (19% lower)**. 4 drift alarms fired, one of them 13 days after the injected competitor entry.
+- **Value identified.** **$1.53M**: $1.49M/yr recurring plus $39.5k one-off losses. It includes trimming East's marketing budget ($67.6k/yr net of the gross profit it loses) and $27.7k/yr of carrying cost on $126k of working capital freed by the better forecast.
 
 **Bank transactions** (1,500 accounts, 120 days, 26,744 transactions):
 - **Isolation forest:** **precision 77.1%, recall 74.5%**, against 63.2% / 88.4% for a rule baseline (amount > p99, or foreign at night). That is 92 false alerts instead of 214.
 - **Fraud patterns:** card testing (F1), account takeover (F2) and merchant compromise (F3) are all caught as verified incidents. 44 incidents were verified, at 77% incident precision.
 - **Value identified:** $1.28M ($844k/yr plus $435k one-off), including analyst review hours saved.
-- **Forecast:** the ensemble's error is 52.0% vs 81.4% for naive. The series is noisy by design, with fraud spikes.
+- **Forecast:** the ensemble's error is 38.3% vs 81.4% for naive (53% better). The series is noisy by design, with fraud spikes.
 
-**Cross-validation** (`python -m axiom_validate`): 34 checks pass and none fail. The OLS coefficients and p-values match statsmodels to about 1e-8. Isolation-forest recall from scikit-learn is 73.6% vs 74.5% from the engine. The Holt-Winters fold-B error is 2.64% in statsmodels vs 2.03% in the engine. DuckDB reproduces the daily totals, duplicates, top movers and segment shares to the cent, and `hashlib` verifies the SHA-256 audit chain. The one informational row is explained in [`docs/DECISIONS.md`](docs/DECISIONS.md) (entry 21).
+**Cross-validation** (`python -m axiom_validate`): 39 checks pass, none fail, none are informational. The OLS coefficients and p-values match statsmodels to about 1e-8. The Holt-Winters recursion matches statsmodels to 1e-15 on both datasets with the same parameters and starting values. On held-out error, the engine's robust Holt-Winters scores 1.98% vs 2.64% for statsmodels' optimised fit on retail, and 31.9% vs 36.5% on bank. Isolation-forest recall from scikit-learn is 73.6% vs 74.5% from the engine. DuckDB reproduces the daily totals, duplicates, top movers and segment shares to the cent, and `hashlib` verifies the SHA-256 audit chain.
 
 | | |
 |---|---|
@@ -70,7 +70,7 @@ The demo datasets are generated with injected incidents and fraud, so AXIOM's fi
 | Programming & statistics | Hand-built OLS with standard errors and p-values, Holt-Winters, isolation forest, k-means + silhouette, SHA-256 |
 | Advanced statistical modeling | Fixed-effects log-log regression (elasticities), conformal prediction, structural-break detection, Page-Hinkley drift, online ensemble learning |
 | Analytical thinking | Data quality agent (duplicates, missing values, outliers), leakage detection, Critic verification, ground-truth evaluation |
-| Business acumen | Price elasticity → pricing action, marketing ROI and budget reallocation, working-capital impact, fraud loss and review cost |
+| Business acumen | Price elasticity → pricing action, marketing ROI with trim or reallocate actions, working-capital impact, fraud loss and review cost |
 | Communication | Executive brief, finding-as-headline charts, per-chart explanations, natural-language "Ask AXIOM" |
 
 ## Getting started
