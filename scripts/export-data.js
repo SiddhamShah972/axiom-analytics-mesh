@@ -32,7 +32,10 @@ for (const [key, ds] of Object.entries(sets)) {
   const R = {
     config: { time: cfg.time, target: cfg.target, dims: cfg.dims, group: cfg.group, metrics: cfg.metrics.filter((m) => m !== '__count'), contamination: cfg.contamination },
     piiColumns: st.pii.columns.map((c) => c.column),
-    quality: { rowsIn: st.quality.rowsIn, rowsOut: st.quality.rowsOut, duplicates: st.quality.duplicates, imputed: st.quality.imputed },
+    quality: { rowsIn: st.quality.rowsIn, rowsOut: st.quality.rowsOut, duplicates: st.quality.duplicates, imputed: st.quality.imputed,
+      sumIn: r6(st.quality.sumIn), sumDuplicates: r6(st.quality.sumDuplicates), sumDropped: r6(st.quality.sumDropped), sumOut: r6(st.quality.sumOut) },
+    reconciliation: { ok: st.reconciliation.ok, checks: st.reconciliation.checks.map((c) => ({ name: c.name, ok: c.ok })) },
+    runId: st.runId, inputHash: st.inputHash,
     daily: {
       dates: agg.dates,
       target: agg.overall[cfg.target].map(r6),

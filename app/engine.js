@@ -630,18 +630,19 @@
     const cfg = ctx.config, rows0 = ctx.rows, n0 = rows0.length;
     const cols = Object.keys(rows0[0] || {}).filter((c) => c[0] !== '_');
     const seen = new Set(), rows = [];
-    let dups = 0;
-    const dupDates = {};
+    let dups = 0, sumIn = 0, sumDup = 0, sumDrop = 0;
+    const dupDates = {}, tv = (r) => (typeof r[cfg.target] === 'number' && isFinite(r[cfg.target]) ? r[cfg.target] : 0);
     for (const r of rows0) {
+      sumIn += tv(r);
       const key = cols.map((c) => (r[c] === null || r[c] === undefined ? '\u0000' : r[c])).join('\u0001');
-      if (seen.has(key)) { dups++; const d = r[cfg.time]; dupDates[d] = (dupDates[d] || 0) + 1; continue; }
+      if (seen.has(key)) { dups++; sumDup += tv(r); const d = r[cfg.time]; dupDates[d] = (dupDates[d] || 0) + 1; continue; }
       seen.add(key); rows.push(r);
     }
     // invalid time / target
     let badTime = 0, badTarget = 0, negTarget = 0;
     const kept = [];
     for (const r of rows) {
-      if (!r[cfg.time] || !isFinite(U.parseDate(r[cfg.time]))) { badTime++; continue; }
+      if (!r[cfg.time] || !isFinite(U.parseDate(r[cfg.time]))) { badTime++; sumDrop += tv(r); continue; }
       const y = r[cfg.target];
       if (y === null || y === undefined || !isFinite(y)) { badTarget++; continue; }
       if (y < 0) negTarget++;
@@ -684,7 +685,8 @@
       outliers: Math.min(25, 50 * outShare),
     };
     const score = U.round(100 - U.sum(Object.values(pen)), 1);
-    const q = { rowsIn: n0, rowsOut: out.length, duplicates: dups, duplicateDates: dupDates, badTime, badTarget, negativeTarget: negTarget, missing, imputed, outliers, penalties: pen, score };
+    let sumOut = 0; for (const r of out) sumOut += r[cfg.target];
+    const q = { rowsIn: n0, rowsOut: out.length, sumIn, sumDuplicates: sumDup, sumDropped: sumDrop, sumOut, duplicates: dups, duplicateDates: dupDates, badTime, badTarget, negativeTarget: negTarget, missing, imputed, outliers, penalties: pen, score };
     ctx.rows = out;
     const fixedTxt = [dups ? 'removed ' + dups + ' exact duplicate rows' + (Object.keys(dupDates).length ? ' (' + Object.entries(dupDates).map(([d, k]) => k + ' on ' + d).join(', ') + ')' : '') : 'no duplicates',
       toImpute.length ? 'median-imputed ' + toImpute.map((c) => imputed[c].count + ' blank ' + c + ' (→ ' + U.round(imputed[c].value, 2) + ')').join(', ') : 'no missing numerics',
@@ -1910,6 +1912,7 @@
     else headline = tgt + ' ' + U.fmtPct(prev28 ? last28 / prev28 - 1 : 0) + ' over the last 28 days';
     headline += '; ' + ver.length + ' incident' + (ver.length === 1 ? '' : 's') + ' verified' + (fc && fc.ensemble.beatsNaive ? ', forecast ' + (fc.ensemble.improvement * 100).toFixed(0) + '% more accurate than naive' : '') + '.';
     const brief = [];
+    if (state.reconciliation && !state.reconciliation.ok) brief.push(state.reconciliation.text + '. Check the source before relying on the figures below.');
     brief.push(tgt + ' was ' + $(last28) + ' over the last 28 days (' + U.fmtPct(prev28 ? last28 / prev28 - 1 : 0) + ' vs the prior 28).');
     if (fc) brief.push('Next ' + fc.h + ' days: ' + $(fc.future.total) + ' forecast (90% range ' + $(fc.future.totalLo) + '–' + $(fc.future.totalHi) + '); backtest error ' + pct2(fc.ensemble.wapeB) + ' vs ' + pct2(fc.ensemble.naiveWapeB) + ' for a naive repeat-last-week forecast' + (fc.ensemble.beatsNaive ? '' : ' — ensemble did not win, so Oracle uses ' + fc.ensemble.fallback) + '.');
     if (vb.length) brief.push('Structural break: ' + vb.map((b) => b.dim + '=' + b.value + ' share ' + U.fmtPct(b.rel) + ' from ' + b.date + ' (' + $(b.atRisk) + '/yr at risk)').join('; ') + '.');
@@ -1999,7 +2002,7 @@
     }
     const SF = state.decide ? decide.surface(state) : null;
     if (SF) e('decide.surface', 'Contribution over the next ' + SF.h + ' days for every mix of ' + SF.price + ' (−20% to +20%) and ' + SF.spend + ' (−50% to +50%), from the same elasticities and margin as the scenarios.',
-      'Height and colour = contribution; dark dot = today; pink dot = highest point on the grid; pink outline = the range of daily ' + SF.price + ' and ' + SF.spend + ' the data has seen (P5–P95).',
+      'Height and colour = contribution; the dot labelled "today" = today; pink dot = highest point on the grid; pink outline = the range of daily ' + SF.price + ' and ' + SF.spend + ' the data has seen (P5–P95).',
       'Today ' + $(SF.base) + '; best on the grid ' + $(SF.best.v) + ' at ' + SF.price + ' ' + U.fmtPct(SF.best.x, 0) + ', ' + SF.spend + ' ' + U.fmtPct(SF.best.y, 0) + (SF.best.onEdge ? ' — on the grid edge and outside the observed range, so treat it as the model extrapolating; test small moves inside the outline first.' : '.'));
     const dc = state.decide;
     if (dc) {
@@ -2083,10 +2086,18 @@
     audit.add('Conductor', 'data.loaded', dataset.name + ': ' + dataset.rows.length + ' rows, ' + nCols + ' columns');
     // 1. data layer
     progress('Guardian: masking PII');
+    const inputHash = step('guardian', () => health.inputHash(dataset.rows));
     const pii = step('guardian', () => guardianRun(ctx, bus));
+    const rawMasked = ctx.rows;
     const quality = step('sentinel', () => sentinelRun(ctx, bus));
+    // data contract: template contract, an imported one (config.contract), or one inferred from this upload
+    const contract = cfg.contract || health.CONTRACTS[dataset.template] || health.inferContract(rawMasked, cfg);
+    const hc = step('sentinel', () => health.check(rawMasked, cfg, contract, quality, { asOf: opts.asOf }));
     const prof = step('profiler', () => profilerRun(ctx, bus));
     ctx.daily = prof.daily;
+    const recon = step('sentinel', () => health.reconcile(quality, ctx.daily, cfg));
+    say('sentinel', 'conductor', 'data.reconciled', 'Sentinel: ' + recon.text + '; contract status ' + hc.status + (hc.inferred ? ' (inferred contract)' : '') + '.');
+    audit.add('Sentinel', 'reconcile', recon.text);
     const daily = ctx.daily, n = daily.n;
     if (n < 35) throw new Error('Need at least 35 days of data; found ' + n + '.');
     const findings = [], verdicts = [];
@@ -2248,7 +2259,7 @@
     const state = {
       version: VERSION,
       dataset: { name: dataset.name, nRows: dataset.rows.length, nCols, synthetic: !!dataset.synthetic, template: dataset.template || null },
-      config: cfg, schema: prof.schema, pii, quality,
+      config: cfg, schema: prof.schema, pii, quality, inputHash, assumptionDefaults: U.clone(dataset.config.assumptions || {}), health: hc, reconciliation: recon,
       daily: { dates: daily.dates, n, overall: daily.overall, drivers: daily.drivers, driverAgg: daily.driverAgg },
       forecast: fc,
       anomalies: { flags: incidents.reduce((s, i) => s + i.flags.length, 0), incidents, threshold: thr, passes, iforest: { features: iff.features, nFlagged: iff.nFlagged, threshold: iff.threshold, trees: iff.trees, sample: iff.sample, height: iff.height, top, evaluation }, evaluation: gt },
@@ -2278,6 +2289,8 @@
     say('strategist', 'narrator', 'actions.ranked', 'Strategist: ' + s.actions.length + ' actions ranked by score (impact × confidence × urgency × controllability); top: ' + s.actions[0].title + ' (' + s.actions[0].impactLabel + '). Total ' + U.fmtMoney(s.impact.total) + '.');
     state.messages = bus.log;
     state.agents = bus.snapshot();
+    step('conductor', () => health.refresh(state));
+    audit.add('Conductor', 'run.id', state.runId);
     state.narrative = step('narrator', () => narrator(state));
     say('narrator', '*', 'brief.ready', 'Narrator: headline — ' + state.narrative.headline);
     audit.add('Critic', 'verdicts', verdicts.filter((v) => v.status === 'verified').length + ' verified, ' + verdicts.filter((v) => v.status === 'rejected').length + ' rejected, ' + verdicts.filter((v) => v.status === 'review' || v.status === 'note').length + ' review/note');
@@ -2297,6 +2310,7 @@
     if (state.facts) Object.defineProperty(st, 'facts', { value: state.facts, enumerable: false }); // non-enumerable, so Object.assign drops it
     const s = strategist(st);
     st.actions = s.actions; st.impact = s.impact;
+    health.refresh(st);
     st.narrative = narrator(st);
     return st;
   }
@@ -2418,6 +2432,10 @@
     if (/did .*(work|really)|really (drop|fall|fell|change|grow)|measure|effect of|closed loop|synthetic control|placebo/.test(t)) {
       const L = state.loop;
       return out(L && L.ok ? L.sentence : 'Nothing measurable yet: ' + (L ? L.reason : 'no facts table.') + ' Pick a segment and a date in the Act view.', 'act', 'measure');
+    }
+    if (/lineage|where does|come from|reconcil|run id|contract|data health|trust the/.test(t) && state.reconciliation) {
+      const R = state.reconciliation, H = state.health;
+      return out((R.ok ? 'Reconciled: ' + R.checks.length + ' checks tie out (rows, ' + cfg.target + ' sums, daily and dimension totals).' : R.text + '.') + ' Data contract: ' + ({ ok: 'all checks pass', warn: 'some checks need a look', bad: 'checks failing' })[H.status] + '. Run ID ' + state.runId.slice(0, 12) + '…; click any KPI tile or "Trace" button for its lineage.', 'data', 'trust');
     }
     if (/anomal|incident|unusual|wrong/.test(t)) {
       const v = an.incidents.filter((i) => i.verdict.status === 'verified').sort((a, b) => Math.abs((b.at[cfg.target] || b).impact) - Math.abs((a.at[cfg.target] || a).impact)).slice(0, 3);
@@ -3121,9 +3139,210 @@
     }));
     return { ok: true, log: { app: 'AXIOM', version: 1, entries } };
   };
+  /* ======================================================================
+     Lineage, data contracts, reconciliation, run IDs (SPEC §12.5)
+     ====================================================================== */
+  const health = {};
+  const C_ = (type, o) => Object.assign({ type, required: false, min: null, max: null, maxNull: 0.05 }, o || {});
+  health.CONTRACTS = {
+    retail: { maxAgeDays: null, columns: {
+      date: C_('date', { required: true, maxNull: 0 }), store: C_('text', { required: true, maxNull: 0 }), region: C_('text', { required: true, maxNull: 0 }), category: C_('text', { required: true, maxNull: 0 }),
+      units: C_('number', { required: true, min: 0, maxNull: 0.01 }), price: C_('number', { required: true, min: 0.01, maxNull: 0.01 }), revenue: C_('number', { required: true, min: 0, maxNull: 0 }),
+      cost: C_('number', { min: 0, maxNull: 0.01 }), gross_profit: C_('number', { maxNull: 0.01 }), marketing_spend: C_('number', { min: 0, maxNull: 0.01 }), promo: C_('number', { min: 0, max: 1 }),
+      temperature: C_('number', { min: -40, max: 50, maxNull: 0.02 }), stockout: C_('number', { min: 0, max: 1 }), manager_email: C_('text'), manager_phone: C_('text') } },
+    bank: { maxAgeDays: null, columns: {
+      date: C_('date', { required: true, maxNull: 0 }), hour: C_('number', { required: true, min: 0, max: 23, maxNull: 0 }), account_id: C_('text', { required: true, maxNull: 0 }),
+      merchant_category: C_('text', { required: true, maxNull: 0 }), channel: C_('text', { required: true, maxNull: 0 }), country: C_('text', { required: true, maxNull: 0.01 }),
+      amount: C_('number', { required: true, min: 0, maxNull: 0 }), card_number: C_('text'), customer_email: C_('text') } },
+  };
+  // Inferred contract for an upload: observed types, the time and target required, non-negative where the data is.
+  health.inferContract = function (rows, cfg) {
+    const cols = Object.keys(rows[0] || {}).filter((c) => c[0] !== '_'), out = {};
+    for (const c of cols) {
+      const v = rows.map((r) => r[c]), nn = v.filter((x) => !isBlank(x)), num = nn.length && nn.every((x) => typeof x === 'number');
+      const nullSh = 1 - nn.length / Math.max(1, v.length), req = c === cfg.time || c === cfg.target;
+      out[c] = C_(c === cfg.time ? 'date' : num ? 'number' : 'text', { required: req, min: num && nn.every((x) => x >= 0) ? 0 : null, maxNull: req ? 0 : Math.max(0.05, Math.ceil(nullSh * 100) / 100) });
+    }
+    return { maxAgeDays: null, columns: out, inferred: true };
+  };
+  // Imported contract file: keep known fields with the right types (the file is user input).
+  health.parseContract = function (text) {
+    let o; try { o = JSON.parse(text); } catch (e) { return { ok: false, reason: 'Not valid JSON.' }; }
+    const k = o && o.app === 'AXIOM' && o.contract ? o.contract : null;
+    if (!k || typeof k.columns !== 'object' || !k.columns) return { ok: false, reason: 'Not an AXIOM data contract.' };
+    const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null), cols = {};
+    for (const [c, v] of Object.entries(k.columns).slice(0, 500)) {
+      if (!v || typeof v !== 'object') continue;
+      cols[String(c).slice(0, 120)] = C_(['number', 'date', 'text'].includes(v.type) ? v.type : 'text', { required: v.required === true, min: num(v.min), max: num(v.max), maxNull: num(v.maxNull) === null ? 0.05 : U.clamp(v.maxNull, 0, 1) });
+    }
+    return { ok: true, contract: { maxAgeDays: num(k.maxAgeDays), columns: cols } };
+  };
+  // Contract checks on the input rows (after PII masking, before cleaning). Status: ok / warn / bad.
+  health.check = function (rows, cfg, contract, quality, opts = {}) {
+    const N = Math.max(1, rows.length), cols = Object.keys(rows[0] || {}).filter((c) => c[0] !== '_'), res = {};
+    const worst = (a, b) => (a === 'bad' || b === 'bad' ? 'bad' : a === 'warn' || b === 'warn' ? 'warn' : 'ok');
+    for (const [c, k] of Object.entries(contract.columns)) {
+      const checks = [];
+      if (!cols.includes(c)) { if (k.required) checks.push({ name: 'present', status: 'bad', text: 'required column missing' }); else continue; }
+      else {
+        let nul = 0, oor = 0, bad = 0;
+        for (const r of rows) {
+          const x = r[c];
+          if (isBlank(x)) { nul++; continue; }
+          if (k.type === 'number') { if (typeof x !== 'number' || !isFinite(x)) { bad++; continue; } if ((k.min !== null && x < k.min) || (k.max !== null && x > k.max)) oor++; }
+          else if (k.type === 'date' && !isFinite(U.parseDate(x))) bad++;
+        }
+        const ns = nul / N, os = oor / N, bs = bad / N;
+        checks.push({ name: 'nulls', value: ns, limit: k.maxNull, status: ns > k.maxNull ? 'bad' : k.maxNull > 0 && ns > k.maxNull / 2 ? 'warn' : 'ok', text: (ns * 100).toFixed(2) + '% blank (limit ' + (k.maxNull * 100).toFixed(1) + '%)' });
+        if (k.type !== 'text') checks.push({ name: 'type', value: bs, status: bs > 0.01 ? 'bad' : bs > 0 ? 'warn' : 'ok', text: bad + ' value' + (bad === 1 ? '' : 's') + ' not a valid ' + k.type });
+        if (k.min !== null || k.max !== null) checks.push({ name: 'range', value: os, status: os > 0.01 ? 'bad' : os > 0 ? 'warn' : 'ok', text: oor + ' value' + (oor === 1 ? '' : 's') + ' outside ' + (k.min !== null ? k.min : '−∞') + '…' + (k.max !== null ? k.max : '∞') });
+      }
+      res[c] = { contract: k, checks, status: checks.reduce((s, x) => worst(s, x.status), 'ok') };
+    }
+    const unknown = cols.filter((c) => !contract.columns[c]);
+    const ds = quality.duplicates / N, table = [{ name: 'duplicates', value: ds, status: ds > 0.01 ? 'bad' : ds > 0.001 ? 'warn' : 'ok', text: quality.duplicates + ' exact duplicate rows (' + (ds * 100).toFixed(3) + '%; amber above 0.1%, red above 1%)' }];
+    if (contract.maxAgeDays && opts.asOf) {
+      const last = rows.reduce((m, r) => Math.max(m, U.parseDate(r[cfg.time]) || 0), 0), age = Math.round((U.parseDate(opts.asOf) - last) / DAY);
+      table.push({ name: 'freshness', value: age, limit: contract.maxAgeDays, status: age > contract.maxAgeDays ? 'bad' : 'ok', text: 'latest row ' + age + ' days before ' + opts.asOf + ' (limit ' + contract.maxAgeDays + ')' });
+    }
+    if (unknown.length) table.push({ name: 'schema', status: 'warn', text: 'columns not in the contract: ' + unknown.join(', ') });
+    const status = Object.values(res).map((r) => r.status).concat(table.map((t) => t.status)).reduce(worst, 'ok');
+    return { columns: res, table, status, inferred: !!contract.inferred, contract };
+  };
+  // Columns each chart reads, for its health badge.
+  health.columnsFor = function (state, id) {
+    const c = state.config, base = [c.time, c.target], tbl = id.split('.')[0];
+    const dims = c.dims || [], drv = c.drivers || [], mets = (c.metrics || []).filter((m) => m !== '__count'), ent = c.entity || [];
+    if (/^(overview\.mesh|mesh\.|act\.scores)/.test(id)) return [];
+    if (id === 'data.quality') return Object.keys(state.health ? state.health.columns : {});
+    if (id === 'anomalies.iforest' || id === 'anomalies.scorecard') return (state.anomalies && state.anomalies.iforest ? state.anomalies.iforest.features.map((f) => f.replace(/^(log1p|freq) /, '')) : []).concat(c.time);
+    const by = { overview: id === 'overview.map' ? base.concat(dims) : base, forecast: base.concat(drv), learning: base.concat(drv), anomalies: base.concat(dims, mets), drivers: base.concat(drv, dims, mets),
+      segments: base.concat(ent, mets), decide: base.concat(drv, mets), tree: base.concat(mets, ent, dims), act: base.concat(dims) }[tbl] || base;
+    return [...new Set(by)].filter(Boolean);
+  };
+  health.badge = function (state, id) {
+    const H = state.health;
+    if (!H) return null;
+    const cols = health.columnsFor(state, id);
+    if (!cols.length) return null;
+    const issues = [], order = { ok: 0, warn: 1, bad: 2 };
+    let st = H.table.reduce((s, t) => (order[t.status] > order[s] ? t.status : s), 'ok');
+    H.table.filter((t) => t.status !== 'ok').forEach((t) => issues.push(t.text));
+    for (const c of cols) { const r = H.columns[c]; if (!r) continue; if (order[r.status] > order[st]) st = r.status; r.checks.filter((x) => x.status !== 'ok').forEach((x) => issues.push(c + ': ' + x.text)); }
+    if (state.reconciliation && !state.reconciliation.ok) { st = 'bad'; issues.unshift('not reconciled'); }
+    return { status: st, cols, issues, label: st === 'ok' ? 'data ✓' : st === 'warn' ? 'data ! check' : 'data ✕ failing', title: (st === 'ok' ? 'All contract checks pass for ' : 'Contract issues in ') + cols.join(', ') + (issues.length ? ': ' + issues.join('; ') : '') };
+  };
+  // Reconciliation before publishing: rows, target sums, daily and dimension totals, optional control total.
+  health.reconcile = function (q, daily, cfg) {
+    const tgt = cfg.target, out = [], tol = (x) => 1e-9 * Math.max(1, Math.abs(x)), f = (x) => x.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const add = (name, lhs, rhs, eps, txt) => out.push({ name, lhs, rhs, diff: lhs - rhs, tol: eps, ok: Math.abs(lhs - rhs) <= eps, text: txt });
+    add('rows', q.rowsIn, q.rowsOut + q.duplicates + q.badTime + q.badTarget, 0, 'rows in ' + q.rowsIn + ' = rows out ' + q.rowsOut + ' + duplicates ' + q.duplicates + ' + invalid ' + (q.badTime + q.badTarget));
+    add('target', q.sumIn - q.sumDuplicates - q.sumDropped, q.sumOut, tol(q.sumOut), 'Σ ' + tgt + ' raw ' + f(q.sumIn) + ' − duplicates ' + f(q.sumDuplicates) + ' − dropped ' + f(q.sumDropped) + ' = clean ' + f(q.sumOut));
+    const sd = U.sum(daily.overall[tgt]);
+    add('daily', sd, q.sumOut, tol(sd), 'Σ daily ' + tgt + ' = Σ clean rows');
+    for (const d of cfg.dims) {
+      const lv = daily.dims && daily.dims[d] ? Object.values(daily.dims[d]) : null;
+      if (!lv) continue;
+      const s = U.sum(lv.map((o) => U.sum(o[tgt] || [])));
+      add('dim:' + d, s, sd, tol(sd), 'Σ over ' + lv.length + ' values of ' + d + ' = total');
+    }
+    const ct = cfg.controlTotal;
+    if (typeof ct === 'number' && isFinite(ct) && ct > 0) add('control', q.sumOut, ct, 0.005 * ct, 'clean Σ ' + tgt + ' ' + f(q.sumOut) + ' vs control total ' + f(ct) + ' (±0.5%)');
+    const bad = out.filter((x) => !x.ok);
+    return { ok: !bad.length, checks: out, failed: bad.map((x) => x.name), text: bad.length ? 'Not reconciled: ' + bad.map((x) => x.text).join('; ') : 'Reconciled: ' + out.length + ' checks pass' };
+  };
+  // One definition per metric, shared by labels, tooltips and the lineage drawer.
+  health.definitions = function (state) {
+    const c = state.config, q = state.quality, cur = c.currency || 'USD', D = {};
+    const clean = 'over rows after Sentinel deduplication (' + q.duplicates + ' removed) and median imputation of blank numerics';
+    for (const m of [c.target].concat(c.metrics || [])) {
+      if (m === '__count') { D[m] = { label: 'transactions', text: 'transactions: count of rows ' + clean + ', per day' }; continue; }
+      D[m] = { label: m.replace(/_/g, ' '), text: m.replace(/_/g, ' ') + ': Σ ' + m + ' ' + clean + (/units|qty|count/.test(m) ? '' : ', ' + cur) };
+    }
+    if (state.decide && state.decide.context.kpi === 'contribution') D.contribution = { label: 'contribution', text: 'contribution: ' + c.target + ' − cost of goods (' + c.target + ' × (1 − gross margin of the last 28 days)) − ' + (state.decide.context.spend || 'spend') + ', ' + cur };
+    D.wape = { label: 'forecast error (WAPE)', text: 'WAPE: Σ|actual − forecast| / Σ actual over the held-out fold B days' };
+    return D;
+  };
+  // Canonical JSON (sorted keys) so equal configs hash equally.
+  const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v));
+  health.inputHash = function (rows) { const cols = Object.keys(rows[0] || {}).filter((c) => c[0] !== '_'); return U.sha256(toCSV(rows, cols)); };
+  health.runId = function (state) {
+    const c = Object.assign({}, state.config); delete c.assumptions;
+    return U.sha256([VERSION, state.inputHash, canon(c), canon(state.config.assumptions || {})].join('|'));
+  };
+  // Every assumption: value, default, unit, whether edited, and the figures that use it.
+  const AS_META = {
+    safetyStockDays: ['Safety stock', 'days', ['forecast']], carryingCost: ['Carrying cost', 'share of stock value per year', ['forecast']], analystHours: ['Analyst hours per cycle', 'hours', ['automation']],
+    analystCost: ['Analyst cost', 'USD per hour', ['automation', 'fraud']], cyclesPerYear: ['Manual cycles per year', 'per year', ['automation']], segmentUplift: ['Segment uplift', 'share of segment revenue', ['segment']],
+    recoveryRate: ['Fraud recovery rate', 'share', ['incident', 'fraud']], reviewMinutes: ['Review time per alert', 'minutes', ['fraud']], fraudLoss: ['Fraud loss rate', 'share', ['fraud']],
+  };
+  health.register = function (state) {
+    const as = state.config.assumptions || {}, def = state.assumptionDefaults || {}, rows = [];
+    const uses = (kinds) => (state.actions || []).filter((a) => kinds.includes(a.kind)).map((a) => 'action.' + a.id);
+    for (const k of Object.keys(Object.assign({}, def, as))) {
+      if (k === 'controllability') continue;
+      const m = AS_META[k] || [k, '', []], v = as[k] === undefined ? def[k] : as[k];
+      rows.push({ key: k, label: m[0], value: v, default: def[k] === undefined ? null : def[k], unit: m[1], edited: def[k] !== v, usedBy: uses(m[2]) });
+    }
+    const cd = Object.assign({}, insight.CONTROL), ce = as.controllability || {};
+    for (const k of [...new Set((state.actions || []).map((a) => a.controlKey))]) {
+      const v = ce[k] === undefined ? cd[k] : ce[k];
+      rows.push({ key: 'controllability.' + k, label: 'Controllability: ' + (insight.CONTROL_LABEL[k] || k), value: v, default: cd[k], unit: '0–1', edited: v !== cd[k], usedBy: (state.actions || []).filter((a) => a.controlKey === k).map((a) => 'action.' + a.id) });
+    }
+    if (state.decide) rows.push({ key: 'monteCarlo.n', label: 'Monte Carlo draws', value: 10000, default: 10000, unit: 'draws', edited: false, usedBy: ['scenario.base', 'scenario.downside', 'scenario.upside'] });
+    return rows;
+  };
+  // Lineage chains: source → cleaning → model → assumptions → formula and value, for every headline figure.
+  health.lineage = function (state) {
+    const c = state.config, q = state.quality, $ = (x) => U.fmtMoney(x, c.currency || 'USD'), tgt = c.target, d = state.daily, fc = state.forecast;
+    const src = { stage: 'source', agent: 'Conductor', text: state.dataset.name + ': ' + state.dataset.nRows.toLocaleString('en-US') + ' rows' + (state.dataset.synthetic ? ' (synthetic)' : '') + '; input SHA-256 ' + state.inputHash.slice(0, 16) + '…' };
+    const clean = [
+      { stage: 'clean', agent: 'Guardian', text: state.pii && state.pii.columns.length ? 'masked ' + state.pii.columns.map((p) => p.column).join(', ') : 'no PII columns found' },
+      { stage: 'clean', agent: 'Sentinel', text: 'removed ' + q.duplicates + ' duplicate rows, dropped ' + (q.badTime + q.badTarget) + ' invalid rows, imputed ' + U.sum(Object.values(q.imputed).map((x) => x.count)) + ' blanks; ' + q.rowsOut.toLocaleString('en-US') + ' rows out' },
+      { stage: 'clean', agent: 'Profiler', text: 'aggregated to ' + d.n + ' days (' + d.dates[0] + ' → ' + d.dates[d.n - 1] + ')' },
+    ];
+    if (state.reconciliation) clean.push({ stage: 'check', agent: 'Sentinel', text: state.reconciliation.text });
+    const def = state.definitions || {}, L = {};
+    const chain = (model, assumptions, formula, value) => [src].concat(clean, model ? [Object.assign({ stage: 'model' }, model)] : [], assumptions && assumptions.length ? [{ stage: 'assumptions', agent: 'Strategist', text: assumptions.join('; ') }] : [], [{ stage: 'formula', agent: model ? model.agent : 'Profiler', text: formula, value }]);
+    const y = d.overall[tgt], l28 = U.sum(y.slice(-28)), p28 = U.sum(y.slice(-56, -28));
+    L['kpi.last28'] = chain(null, null, (def[tgt] ? def[tgt].text : tgt) + '; last 28 days ' + d.dates[d.n - 28] + '…' + d.dates[d.n - 1] + ' = ' + $(l28) + ' (' + U.fmtPct(p28 ? l28 / p28 - 1 : 0) + ' vs prior 28)', l28);
+    if (fc) {
+      L['kpi.forecast'] = chain({ agent: 'Oracle', text: 'ensemble of ' + fc.models.length + ' models (' + fc.models.map((m) => m.name).join(', ') + ') with fixed-share Hedge weights; split-conformal 90% band' }, null, 'Σ next ' + fc.h + ' days of the ensemble forecast = ' + $(fc.future.total) + ' (90% range ' + $(fc.future.totalLo) + '–' + $(fc.future.totalHi) + ')', fc.future.total);
+      L['kpi.error'] = chain({ agent: 'Oracle', text: 'backtest: weights fitted on fold A, scored on the held-out fold B' }, null, (def.wape ? def.wape.text : 'WAPE') + ' = ' + (fc.ensemble.wapeB * 100).toFixed(2) + '% (seasonal naive ' + (fc.ensemble.naiveWapeB * 100).toFixed(2) + '%)', fc.ensemble.wapeB);
+    }
+    const ver = state.anomalies ? state.anomalies.incidents.filter((i) => i.verdict.status === 'verified') : [];
+    if (state.anomalies) L['kpi.incidents'] = chain({ agent: 'Hawk', text: 'robust z on weekday-median baselines, threshold z ≥ ' + state.anomalies.threshold.toFixed(2) + '; merged into incidents' }, ['Critic materiality: ≥ 15% deviation and ≥ 0.02% of the metric total'], ver.length + ' of ' + state.anomalies.incidents.length + ' incidents verified by the Critic', ver.length);
+    const AGN = (id) => { const a = (state.agents || []).find((x) => x.id === id); return a ? a.name : id; };
+    const reg = state.register || [];
+    for (const a of state.actions || []) {
+      const used = reg.filter((r) => r.usedBy.includes('action.' + a.id)).map((r) => r.label + ' = ' + r.value + (r.unit ? ' ' + r.unit : '') + (r.edited ? ' (edited; default ' + r.default + ')' : ''));
+      L['action.' + a.id] = chain({ agent: AGN(a.agent), text: (a.card ? a.card.finding : a.title) + (a.evidence.length ? ' [evidence ' + a.evidence.slice(0, 4).join(', ') + (a.evidence.length > 4 ? ', …' : '') + ']' : '') }, used, a.formula + ' → ' + a.impactLabel + '; score ' + a.scoreFormula + ' = ' + $(a.score), a.impact);
+    }
+    if (state.impact) L['kpi.value'] = chain({ agent: 'Strategist', text: (state.actions || []).length + ' valued actions' }, reg.filter((r) => r.usedBy.some((u) => u.startsWith('action.')) && !r.key.startsWith('controllability')).map((r) => r.label + ' = ' + r.value + (r.unit ? ' ' + r.unit : '')), 'Σ action values = ' + $(state.impact.total) + ' (' + $(state.impact.annual) + '/yr recurring + ' + $(state.impact.oneOff) + ' one-off)', state.impact.total);
+    if (state.decide) {
+      const dc = state.decide, cx = dc.context;
+      dc.scenarios.forEach((s, k) => {
+        const id = 'scenario.' + ['base', 'downside', 'upside'][k];
+        L[id] = chain({ agent: 'Strategist', text: 'Oracle forecast × Π(1 + driver change)^β from Lens' + (cx.margin !== null ? '; gross margin ' + (cx.margin * 100).toFixed(1) + '%' : '') + '; Monte Carlo 10,000 draws, seed ' + dc.seed + ', residuals resampled in 7-day blocks' }, [s.note], (def[cx.kpi] ? def[cx.kpi].text : cx.kpi) + ' = ' + $(s.det.kpi) + ' (MC 90% ' + $(s.mc.kpi.p5) + '–' + $(s.mc.kpi.p95) + ')', s.det.kpi);
+      });
+    }
+    if (state.tree && state.tree.analyses.prior) {
+      const t = state.tree.analyses.prior;
+      L['tree.root'] = chain({ agent: 'Lens', text: 'LMDI-I (Ang 2004) on ' + t.chain.join(' × ') + ' over a facts table of ' + q.rowsOut.toLocaleString('en-US') + ' rows' }, null, tgt + ' ' + t.dates.cmp.join('…') + ' → ' + t.dates.cur.join('…') + ': ' + $(t.totals.cmp.t) + ' → ' + $(t.totals.cur.t) + ' (Δ ' + $(t.delta) + ')', t.delta);
+    }
+    return L;
+  };
+  // Recompute everything that depends on assumptions (used by run and reprice).
+  health.refresh = function (state) {
+    state.register = health.register(state);
+    state.definitions = health.definitions(state);
+    state.lineage = health.lineage(state);
+    state.runId = health.runId(state);
+    return state;
+  };
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, stream, ask, reprice, whatif, decide, tree, geo3d, insight, measure, decisions, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, ask, reprice, whatif, decide, tree, geo3d, insight, measure, decisions, health, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };

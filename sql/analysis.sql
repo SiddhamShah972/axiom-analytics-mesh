@@ -59,3 +59,10 @@ SELECT CAST({time} AS DATE) AS d, {unit} AS unit, ({treated}) AS treated, SUM(CA
 FROM clean
 WHERE {target} IS NOT NULL AND CAST({time} AS DATE) BETWEEN DATE '{start}' AND DATE '{end}'
 GROUP BY 1, 2, 3;
+
+-- name: reconcile_totals
+-- Reconciliation (SPEC §12.5): raw and de-duplicated row counts and target sums.
+WITH raw AS (SELECT {cols} FROM read_csv_auto('{csv}', all_varchar = true)),
+clean AS (SELECT DISTINCT * FROM raw)
+SELECT (SELECT COUNT(*) FROM raw) AS rows_in, (SELECT SUM(TRY_CAST({target} AS DOUBLE)) FROM raw) AS sum_in,
+       (SELECT COUNT(*) FROM clean) AS rows_out, (SELECT SUM(TRY_CAST({target} AS DOUBLE)) FROM clean) AS sum_out;

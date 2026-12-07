@@ -182,8 +182,14 @@
     if (!e) return '';
     return '<div class="explain" data-explain="' + esc(id) + '"><div><b>What this shows:</b> ' + esc(e.what) + '</div><div><b>How to read it:</b> ' + esc(e.read) + '</div><div><b>So what:</b> ' + esc(e.sowhat) + '</div></div>';
   }
+  // data-contract badge for the columns a chart reads (SPEC §12.5); links to the Data view's health table
+  function healthBadge(id) {
+    const b = id && S.st && A.health ? A.health.badge(S.st, id) : null;
+    return b ? '<a class="badge hb ' + b.status + '" href="#data" title="' + esc(b.title) + '" aria-label="' + esc(b.title) + '">' + esc(b.label) + '</a>' : '';
+  }
   function card(id, title, sub, body, cls) {
-    return '<section class="card ' + (cls || '') + '"' + (id ? ' data-chart="' + esc(id) + '"' : '') + '><header><h2>' + esc(title) + '</h2>' + (sub ? '<span class="sub">' + (sub.html || esc(sub)) + '</span>' : '') + '</header>' + body + (id ? explain(id) : '') + '</section>';
+    const hb = healthBadge(id);
+    return '<section class="card ' + (cls || '') + '"' + (id ? ' data-chart="' + esc(id) + '"' : '') + '><header><h2>' + esc(title) + '</h2>' + (sub || hb ? '<span class="sub">' + (sub ? (sub.html || esc(sub)) : '') + (hb ? ' ' + hb : '') + '</span>' : '') + '</header>' + body + (id ? explain(id) : '') + '</section>';
   }
   const synth = () => (S.st && S.st.dataset.synthetic ? '<span class="badge synthetic" title="Generated with injected incidents and known ground truth">Synthetic demo data</span> ' : '');
   const viewHead = (title, sub) => '<div style="display:flex;gap:.6rem;align-items:baseline;flex-wrap:wrap;margin-bottom:.75rem"><h1>' + esc(title) + '</h1>' + synth() + '<span class="muted small">' + esc(S.st.dataset.name) + ' · ' + S.st.dataset.nRows.toLocaleString('en-US') + ' rows' + (sub ? ' · ' + esc(sub) : '') + '</span></div>';
@@ -880,11 +886,11 @@
 
   /* ---------- 10. Skills & blueprint ---------- */
   const SKILLS = [
-    ['Technical tools', [['SQL (DuckDB) cross-checks of daily totals, movers, duplicates', 'data'], ['Python validator vs statsmodels / scikit-learn', 'forecast'], ['Static web app, SVG charts, no build step', 'overview']]],
-    ['Programming & statistics', [['OLS / WLS from normal equations with t-tests', 'drivers'], ['Robust z-scores, Welch t-tests, Page-Hinkley', 'anomalies'], ['SHA-256 hash chain written from scratch', 'security']]],
-    ['Advanced statistical modeling', [['Holt-Winters, regression and ensemble forecasts with conformal bands', 'forecast'], ['Isolation forest; k-means + PCA segmentation', 'segments'], ['Fixed-share Hedge online learning with drift retraining', 'learning']]],
-    ['Analytical thinking', [['Critic agent rejects immaterial or unexplained findings', 'anomalies'], ['Leakage screen; honest two-fold backtest', 'forecast'], ['Structural breaks modelled as interventions', 'overview']]],
-    ['Business acumen', [['Ranked actions with $ impact and editable assumptions', 'data'], ['Marketing ROI and budget reallocation', 'drivers'], ['Mix / rate attribution waterfall', 'drivers']]],
+    ['Technical tools', [['SQL (DuckDB) cross-checks of daily totals, movers, duplicates', 'data'], ['Python validator vs statsmodels / scikit-learn', 'forecast'], ['Static web app, SVG and canvas 3D charts, no build step', 'overview'], ['Data contracts, reconciliation, SHA-256 run IDs and lineage', 'data']]],
+    ['Programming & statistics', [['OLS / WLS from normal equations with t-tests', 'drivers'], ['Robust z-scores, Welch t-tests, Page-Hinkley', 'anomalies'], ['SHA-256 hash chain written from scratch', 'security'], ['Simplex-constrained least squares (FISTA) and Newey–West errors', 'act']]],
+    ['Advanced statistical modeling', [['Holt-Winters, regression and ensemble forecasts with conformal bands', 'forecast'], ['Isolation forest; k-means + PCA segmentation', 'segments'], ['Fixed-share Hedge online learning with drift retraining', 'learning'], ['Monte Carlo scenarios with block-bootstrapped residuals', 'decide'], ['Synthetic control and difference-in-differences', 'act']]],
+    ['Analytical thinking', [['Critic agent rejects immaterial or unexplained findings', 'anomalies'], ['Leakage screen; honest two-fold backtest', 'forecast'], ['Structural breaks modelled as interventions', 'overview'], ['LMDI driver tree from KPI to root cause', 'tree']]],
+    ['Business acumen', [['Ranked actions with $ impact and editable assumptions', 'data'], ['Marketing ROI and budget reallocation', 'drivers'], ['Mix / rate attribution waterfall', 'drivers'], ['Budget optimiser, goal-seek and profit surface', 'decide'], ['Insight scores, Now-what cards and a decision log', 'act']]],
     ['Communication', [['Generated headline and executive brief', 'overview'], ['Every chart explains what, how to read, so what', 'forecast'], ['Ask AXIOM natural-language answers', 'overview']]],
   ];
   function vSkills() {
@@ -1496,5 +1502,134 @@
 
   LABELS.act = 'Act';
   VIEWS.act = vAct;
+  if (S.st) X.render();
+})();
+
+/* v1.1 trust layer: lineage drawer, reconciliation banner, data contracts, assumptions register, run ID (SPEC §12.5). */
+(function () {
+  'use strict';
+  const A = window.AXIOM, U = A.U, X = A.ui._;
+  const { esc, S, $, money, VIEWS } = X;
+  const q = (sel, root) => (root || document).querySelector(sel);
+  const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const span = (n, html) => '<div class="span-' + n + '">' + html + '</div>';
+  const note = (t) => '<p class="small muted">' + esc(t) + '</p>';
+  const ST = { ok: '<span class="badge ok">✓ ok</span>', warn: '<span class="badge warn">! check</span>', bad: '<span class="badge bad">✕ failing</span>' };
+  const NAMES = { 'kpi.last28': 'last 28 days', 'kpi.forecast': 'forecast total', 'kpi.error': 'forecast error', 'kpi.incidents': 'verified incidents', 'kpi.value': 'value identified', 'scenario.base': 'base scenario', 'scenario.downside': 'downside scenario', 'scenario.upside': 'upside scenario', 'tree.root': 'driver-tree change' };
+  const figName = (id) => NAMES[id] || (id.startsWith('action.') ? (() => { const a = S.st.actions.find((x) => 'action.' + x.id === id); return a ? '#' + a.priority + ' ' + a.title : id; })() : id);
+  const trace = (id, label) => '<button class="btn small trace" type="button" data-lineage="' + esc(id) + '">' + esc(label || 'Trace') + '</button>';
+
+  // lineage drawer: one dialog for every figure
+  const dr = document.createElement('aside');
+  dr.id = 'lineage'; dr.className = 'drawer'; dr.hidden = true;
+  dr.setAttribute('role', 'dialog'); dr.setAttribute('aria-modal', 'true'); dr.setAttribute('aria-labelledby', 'lnTitle');
+  document.body.appendChild(dr);
+  let opener = null;
+  function openLineage(id, from) {
+    const L = S.st && S.st.lineage && S.st.lineage[id];
+    if (!L) return;
+    opener = from || document.activeElement;
+    const fmtV = (v) => (typeof v !== 'number' ? '' : Math.abs(v) < 1 && v !== 0 && id === 'kpi.error' ? (v * 100).toFixed(2) + '%' : Number.isInteger(v) && Math.abs(v) < 1000 ? String(v) : money(v));
+    dr.innerHTML = '<div class="drawer-in"><header><h2 id="lnTitle">Where this number comes from</h2><button class="btn small" type="button" data-close>Close</button></header>' +
+      '<p><b>' + esc(figName(id)) + '</b>' + (typeof L[L.length - 1].value === 'number' ? ' = <span class="num">' + esc(fmtV(L[L.length - 1].value)) + '</span>' : '') + '</p>' +
+      '<ol class="chain">' + L.map((s) => '<li><span class="stage">' + esc(s.stage) + '</span> <b>' + esc(s.agent) + '</b><div>' + esc(s.text) + '</div></li>').join('') + '</ol>' +
+      note('Run ID ' + S.st.runId + ' (SHA-256 of engine ' + S.st.version + ', input, config and assumptions). The same inputs always give the same ID.') + '</div>';
+    dr.hidden = false; document.body.classList.add('drawer-open');
+    q('[data-close]', dr).addEventListener('click', closeLineage);
+    q('[data-close]', dr).focus();
+  }
+  function closeLineage() { if (dr.hidden) return; dr.hidden = true; document.body.classList.remove('drawer-open'); if (opener && opener.focus) opener.focus(); }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest && e.target.closest('[data-lineage]');
+    if (t) { e.preventDefault(); openLineage(t.getAttribute('data-lineage'), t); return; }
+    if (!dr.hidden && !dr.contains(e.target)) closeLineage();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeLineage();
+    const t = e.target.closest && e.target.closest('.kpi[data-lineage]');
+    if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openLineage(t.getAttribute('data-lineage'), t); }
+  });
+  window.addEventListener('hashchange', closeLineage);
+
+  // Overview: reconciliation banner, run ID, clickable KPI tiles and action values
+  const vOverview2 = VIEWS.overview;
+  VIEWS.overview = function () {
+    vOverview2();
+    const st = S.st, R = st.reconciliation, H = st.health;
+    const ids = ['kpi.last28', 'kpi.forecast', 'kpi.error', 'kpi.incidents', 'kpi.value'];
+    qa('#view .kpis .kpi').forEach((k, i) => { if (!ids[i] || !st.lineage[ids[i]]) return; k.setAttribute('data-lineage', ids[i]); k.setAttribute('tabindex', '0'); k.setAttribute('role', 'button'); k.setAttribute('aria-label', q('.lbl', k).textContent + ': ' + q('.val', k).textContent + '. Show where this number comes from'); k.classList.add('traceable'); });
+    qa('#view [data-slot=actions] tbody tr').forEach((tr, i) => { const a = st.actions[i]; const td = tr.lastElementChild; if (a && td) td.insertAdjacentHTML('beforeend', '<div>' + trace('action.' + a.id) + '</div>'); });
+    const hl = q('#view .headline');
+    const line = '<p class="small muted runline">Run <span class="mono" title="' + esc(st.runId) + '">' + esc(st.runId.slice(0, 12)) + '…</span> · ' + (R.ok ? '<span class="badge ok">✓ reconciled</span>' : '<span class="badge bad">✕ not reconciled</span>') + ' · data contract ' + ST[H.status] + ' · click any tile for its lineage</p>';
+    if (hl) hl.insertAdjacentHTML('afterend', line);
+    if (!R.ok && hl) hl.insertAdjacentHTML('beforebegin', '<div class="banner bad" role="alert"><b>Not reconciled.</b> ' + esc(R.text.replace(/^Not reconciled: /, '')) + ' Figures below may not match the source; fix the data or the control total on the Data view.</div>');
+  };
+  // Act cards, Decide scenarios and the tree root get a trace button
+  const vAct0 = VIEWS.act;
+  VIEWS.act = function () {
+    vAct0();
+    qa('#view .nw [data-log]').forEach((b) => b.insertAdjacentHTML('afterend', trace('action.' + b.getAttribute('data-log'), 'Where this $ comes from')));
+  };
+  const vDecide0 = VIEWS.decide;
+  VIEWS.decide = function () {
+    vDecide0();
+    const sec = q('[data-chart="decide.scenarios"]');
+    if (sec && S.st.decide) q('.tablewrap', sec).insertAdjacentHTML('afterend', '<div class="filters"><span class="small muted">Where these come from:</span>' + trace('scenario.base', 'Base') + trace('scenario.downside', 'Downside') + trace('scenario.upside', 'Upside') + '</div>');
+  };
+  const vTree0 = VIEWS.tree;
+  VIEWS.tree = function () {
+    vTree0();
+    const sub = q('[data-chart="tree.tree"] header .sub');
+    if (sub && S.st.lineage['tree.root']) sub.insertAdjacentHTML('beforeend', ' ' + trace('tree.root', 'Trace prior-28 change'));
+  };
+
+  // Data view: contract checks, reconciliation with a control total, definitions, assumptions register, run ID
+  const vData0 = VIEWS.data;
+  VIEWS.data = function () {
+    vData0();
+    const st = S.st; if (!st || !st.health) return;
+    const H = st.health, R = st.reconciliation, cfg = st.config;
+    const rng = (k) => (k.min === null && k.max === null ? '—' : (k.min !== null ? k.min : '−∞') + ' … ' + (k.max !== null ? k.max : '∞'));
+    const crow = Object.entries(H.columns).map(([c, r]) => '<tr><td class="mono">' + esc(c) + '</td><td>' + esc(r.contract.type) + '</td><td>' + (r.contract.required ? 'yes' : '—') + '</td><td class="num">' + esc(rng(r.contract)) + '</td><td class="num">' + (r.contract.maxNull * 100).toFixed(1) + '%</td><td>' + ST[r.status] + '</td><td class="small">' + esc(r.checks.map((x) => x.text).join('; ')) + '</td></tr>').join('');
+    const trow = H.table.map((t) => '<tr><td colspan="5">' + esc(t.name) + '</td><td>' + ST[t.status] + '</td><td class="small">' + esc(t.text) + '</td></tr>').join('');
+    const rrow = R.checks.map((c) => '<tr><td>' + esc(c.name) + '</td><td class="small">' + esc(c.text) + '</td><td class="num">' + esc(Math.abs(c.diff) < 1e-6 ? '0' : U.round(c.diff, 4).toLocaleString('en-US')) + '</td><td>' + (c.ok ? '<span class="badge ok">✓</span>' : '<span class="badge bad">✕</span>') + '</td></tr>').join('');
+    const reg = st.register.map((r) => '<tr><td>' + esc(r.label) + '</td><td class="num">' + esc(String(r.value)) + '</td><td class="num">' + esc(r.default === null ? '—' : String(r.default)) + '</td><td class="small">' + esc(r.unit) + '</td><td>' + (r.edited ? '<span class="badge warn">edited</span>' : '—') + '</td><td>' + (r.usedBy.length ? r.usedBy.map((u) => trace(u, u.replace('action.', '#').replace(/^#A/, '#'))).join(' ') : '<span class="small muted">—</span>') + '</td></tr>').join('');
+    const defs = Object.values(st.definitions).map((d) => '<li>' + esc(d.text) + '</li>').join('');
+    const wrap = document.createElement('div'); wrap.className = 'grid'; wrap.style.marginTop = '1rem'; wrap.id = 'health';
+    wrap.innerHTML =
+      span(12, '<section class="card"><header><h2>Data contract — ' + (H.status === 'ok' ? 'all checks pass' : H.status === 'warn' ? 'some checks need a look' : 'checks failing') + '</h2><span class="sub">' + (H.inferred ? 'inferred from this upload' : 'template contract: ' + esc(st.dataset.template || 'imported')) + ' · ' + ST[H.status] + '</span></header>' +
+        '<div class="tablewrap"><table><thead><tr><th>Column</th><th>Type</th><th>Required</th><th class="num">Valid range</th><th class="num">Max blank</th><th>Status</th><th>Checks</th></tr></thead><tbody>' + crow + trow + '</tbody></table></div>' +
+        '<div class="filters"><button class="btn small" type="button" id="ctExport">Export contract JSON</button><label class="btn small" style="cursor:pointer">Import contract JSON<input type="file" id="ctImport" accept="application/json,.json" hidden></label><span class="small muted" id="ctMsg" role="status" aria-live="polite"></span></div>' +
+        note('Every chart shows a badge for the columns it reads: ✓ all pass, ! a check is close to its limit or a few values are out of range, ✕ a limit is broken. Checks run on the input after PII masking, before cleaning.') + '</section>') +
+      span(7, '<section class="card"><header><h2>Reconciliation — ' + (R.ok ? 'every total ties out' : 'not reconciled') + '</h2><span class="sub">' + (R.ok ? '<span class="badge ok">✓ reconciled</span>' : '<span class="badge bad">✕ not reconciled</span>') + '</span></header>' +
+        '<div class="tablewrap"><table><thead><tr><th>Check</th><th>Identity</th><th class="num">Difference</th><th>OK</th></tr></thead><tbody>' + rrow + '</tbody></table></div>' +
+        '<form id="ctlForm" class="filters" style="align-items:end"><label class="small">Control total for Σ ' + esc(cfg.target) + ' (from finance; optional)<br><input type="number" step="any" min="0" id="ctlTotal" value="' + esc(cfg.controlTotal || '') + '" style="width:12rem"></label><button class="btn small" type="submit">Check and re-run</button>' + (cfg.controlTotal ? '<button class="btn small" type="button" id="ctlClear">Clear</button>' : '') + '</form>' +
+        note('Clean Σ ' + cfg.target + ' = ' + money(st.quality.sumOut) + '. A control total must match within 0.5%; otherwise the overview shows a red "not reconciled" banner and every chart badge turns red.') + '</section>') +
+      span(5, '<section class="card"><header><h2>Run ID</h2><span class="sub">changes whenever an input changes</span></header><p class="mono small" style="word-break:break-all">' + esc(st.runId) + '</p>' +
+        note('SHA-256 of the engine version (' + st.version + '), the input data (SHA-256 ' + st.inputHash.slice(0, 16) + '…), the column roles and settings, and every assumption. Identical inputs give the identical ID; any edit gives a new one.') +
+        '<h3 class="small" style="margin:.8rem 0 .3rem">Metric definitions</h3><ul class="small defs">' + defs + '</ul></section>') +
+      span(12, '<section class="card"><header><h2>Assumptions register — ' + st.register.filter((r) => r.edited).length + ' of ' + st.register.length + ' edited</h2><span class="sub">every assumption, its default and the figures that use it</span></header>' +
+        '<div class="tablewrap"><table><thead><tr><th>Assumption</th><th class="num">Value</th><th class="num">Default</th><th>Unit</th><th>Edited</th><th>Used by (click to trace)</th></tr></thead><tbody>' + reg + '</tbody></table></div></section>');
+    $('view').appendChild(wrap);
+    const rerun = (cfg2) => X.runMesh(Object.assign({}, S.ds, { config: cfg2 }));
+    q('#ctlForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = parseFloat(q('#ctlTotal').value), c2 = U.clone(S.ds.config || cfg);
+      if (q('#ctlTotal').value === '') delete c2.controlTotal; else if (isFinite(v) && v > 0) c2.controlTotal = v; else return;
+      rerun(c2);
+    });
+    const clr = q('#ctlClear'); if (clr) clr.addEventListener('click', () => { const c2 = U.clone(S.ds.config || cfg); delete c2.controlTotal; rerun(c2); });
+    q('#ctExport').addEventListener('click', () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ app: 'AXIOM', kind: 'contract', contract: H.contract }, null, 2)], { type: 'application/json' })), a = document.createElement('a');
+      a.href = url; a.download = 'axiom-contract.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 0);
+    });
+    q('#ctImport').addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      if (f.size > 1e6) { q('#ctMsg').textContent = 'File too large (max 1 MB).'; return; }
+      const r = new FileReader();
+      r.onload = () => { const res = A.health.parseContract(String(r.result)); if (!res.ok) { q('#ctMsg').textContent = res.reason; return; } const c2 = U.clone(S.ds.config || cfg); c2.contract = res.contract; rerun(c2); };
+      r.readAsText(f);
+    });
+  };
   if (S.st) X.render();
 })();

@@ -4,7 +4,7 @@ AXIOM is a static web app. `app/engine.js` holds every agent and model and runs 
 
 ```
                          ┌──────────────────────── app/ui.js ─────────────────────────┐
-  CSV upload / demo ───▶ │ 10 hash-routed views · SVG charts · Ask box · role switch  │
+  CSV upload / demo ───▶ │ 13 hash-routed views · SVG + canvas 3D · Ask · lineage     │
                          └──────────────▲─────────────────────────────┬───────────────┘
                                         │ state (SPEC §7)             │ AXIOM.run / reprice / whatif / ask
                          ┌──────────────┴──────────── app/engine.js ──▼───────────────┐
@@ -38,9 +38,26 @@ AXIOM is a static web app. `app/engine.js` holds every agent and model and runs 
 6. **Hawk** scans every series for incidents. Critic screens them for materiality, Lens explains the material ones (dialogue 1) and labels them explained or not (dialogue 2), and Critic feeds the rejection rate back so Hawk can re-scan with an adapted threshold (dialogue 5). Hawk then runs the row-level isolation forest.
 7. **Cartographer** segments entities. Critic challenges Oracle on the honest fold (dialogue 4). Lens computes ROI by group.
 8. The **Conductor** replays the last `streamDays` days one at a time (`AXIOM.stream`): online re-weighting plus Page-Hinkley drift alarms trigger retraining.
-9. **Strategist** turns verified findings into ranked dollar actions. **Narrator** writes the headline, the brief and three explanation lines for every chart.
+9. **Lens** builds the KPI driver tree on a compact facts table (`state.facts`, non-enumerable): LMDI-I decomposition for the prior-28, year-on-year and before-the-break windows.
+10. **Strategist** prepares decision support: three scenarios with 10,000 Monte Carlo draws each, the tornado, the budget optimiser and goal-seek (`state.decide`).
+11. **Critic** measures the strongest verified finding with synthetic control and difference-in-differences (`state.loop`).
+12. **Strategist** turns verified findings into dollar actions and scores them (impact × confidence × urgency × controllability), each with a Now-what card.
+13. **Conductor** refreshes the trust layer: assumptions register, metric definitions, lineage chains and the run ID. **Narrator** writes the headline, the brief and three explanation lines for every chart.
 
-A full run takes about 0.9 s per demo dataset in Node (`node tests/smoke.js`).
+Contract checks and reconciliation run with Sentinel and Profiler (steps 2–3). A full run takes about 1.1–1.5 s per demo dataset in Node (`node tests/smoke.js`).
+
+## v1.1 modules (SPEC §12)
+
+| Module | API | What it does |
+|---|---|---|
+| Decide | `AXIOM.decide` | Scenario model R = F·Π(1+c)^β·(1+shock), contribution after cost of goods and spend; Monte Carlo with β ~ N(β, SE) and residuals block-bootstrapped (Politis & Romano); tornado; Lagrange budget optimiser; goal-seek; profit surface. |
+| Driver tree | `AXIOM.tree` | Facts table, window presets, LMDI-I (Ang 2004) factor effects that sum exactly, root causes by segment × factor, one level of drill-down. |
+| 3D | `AXIOM.geo3d` + canvas in `ui.js` | Perspective camera, painter's algorithm with layers, Lambert shading and point-in-polygon hover; column map and profit surface, each with a guided tour and a 2D version. |
+| Insight | `AXIOM.insight` | Urgency, controllability and score per action; seven-field Now-what cards; deadlines and cost of delay. |
+| Closed loop | `AXIOM.measure`, `AXIOM.decisions` | DiD on the daily log ratio with Newey–West SE; synthetic control on pair cells (FISTA on the simplex) with in-space placebos; decision log with JSON export/import and trust updates. |
+| Trust layer | `AXIOM.health` | Data contracts and per-chart badges, reconciliation with an optional control total, metric definitions, assumptions register, lineage chains, run ID. |
+
+`AXIOM.reprice(state, assumptions)` re-runs the Strategist, the scores and the trust layer without re-running the agents, so assumption and controllability edits are instant and change the run ID.
 
 ## Agent contracts
 
@@ -72,6 +89,7 @@ Every message is `{step, from, to, topic, text, data, dialogue?}`, where `to` is
 | `data.loaded` | Conductor → all | |
 | `pii.masked` | Guardian → all | |
 | `quality.report` | Sentinel → all | |
+| `data.reconciled` | Sentinel → Conductor | |
 | `data.profiled` | Profiler → all | |
 | `forecast.baseline` | Oracle → all | |
 | `breaks.found` | Tectonic → Critic | |
@@ -113,6 +131,10 @@ Every message is `{step, from, to, topic, text, data, dialogue?}`, where `to` is
 | Online learning | Fixed-share Hedge (Herbster & Warmuth 1998), η = 10, α = 0.03 | Tracks the best model when it changes over time. Plain Hedge locks onto yesterday's winner. |
 | Drift | Two-sided Page-Hinkley on the regression model's signed relative error | Cheap, sequential and interpretable. It watches the component retraining actually changes (DECISIONS 15). |
 | Integrity | SHA-256 (FIPS 180-4) in pure JS, hash-chained audit log | Tamper-evident with no dependencies. Verified against Node's `crypto` and Python's `hashlib`. |
+| Scenario risk | Monte Carlo, 10,000 draws; stationary block bootstrap of honest backtest residuals (mean block 7) | Keeps weekly autocorrelation and the forecaster's real bias rather than assuming normal errors (DECISIONS 26–27). |
+| KPI decomposition | LMDI-I (Ang 2004) on a multiplicative chain | Effects add up exactly to the change, with no residual term to explain away. |
+| Effect measurement | Synthetic control (Abadie, Diamond & Hainmueller 2010) with placebo p; DiD with Newey–West SE | Two methods with different assumptions; a success needs both (DECISIONS 37–38). |
+| 3D | Small canvas projector, no library | A CDN library would be the app's only network call; the scenes are small (DECISIONS 33). |
 
 ## Validation
 
@@ -122,7 +144,10 @@ Every message is `{step, from, to, topic, text, data, dialogue?}`, where `to` is
 - the isolation-forest features, scored with scikit-learn;
 - silhouettes and an independent k-means (scikit-learn);
 - the audit chain (`hashlib`);
-- daily totals, duplicates, top movers and segment shares (`sql/analysis.sql` in DuckDB).
+- daily totals, duplicates, top movers and segment shares (`sql/analysis.sql` in DuckDB);
+- driver-tree window totals and LMDI effects (DuckDB + numpy);
+- synthetic control (scipy SLSQP) and Newey–West DiD (statsmodels HAC) from the CSV;
+- reconciliation: raw and de-duplicated row counts and target sums (DuckDB).
 
 CI (`.github/workflows/ci.yml`) runs `npm test`, the smoke run, a determinism check on `data/` and the validator.
 

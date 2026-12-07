@@ -88,6 +88,6 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Tests for SPEC §12.6.4.
 
 ## M15 — Lineage and data health (SPEC §12.5)
-- [ ] Metric definitions, data contracts and badges, reconciliation gate.
-- [ ] Lineage chains, run ID, assumptions register; lineage drawer in the UI.
-- [ ] Tests for SPEC §12.6.5; README and ARCHITECTURE updated with v1.1 numbers.
+- [x] Metric definitions, data contracts and badges, reconciliation gate.
+- [x] Lineage chains, run ID, assumptions register; lineage drawer in the UI.
+- [x] Tests for SPEC §12.6.5; README and ARCHITECTURE updated with v1.1 numbers.

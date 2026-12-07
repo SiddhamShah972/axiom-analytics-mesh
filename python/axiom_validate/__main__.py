@@ -314,6 +314,14 @@ def check_sql(key: str, R: dict, raw: pd.DataFrame) -> None:
     js = R["quality"]["duplicates"]
     check("SQL duplicate rows", key, js, dups, abs(js - dups), 0, js == dups)
 
+    rc = run("reconcile_totals").iloc[0]
+    q = R["quality"]
+    if "sumOut" in q:
+        d_sum = max(abs(float(rc["sum_in"]) - q["sumIn"]), abs(float(rc["sum_out"]) - q["sumOut"]), abs(float(rc["sum_in"]) - float(rc["sum_out"]) - q["sumDuplicates"] - q["sumDropped"]))
+        ok = int(rc["rows_in"]) == q["rowsIn"] and int(rc["rows_out"]) == q["rowsOut"] + 0 and d_sum <= TOL_MONEY and R["reconciliation"]["ok"]
+        check("SQL reconciliation (rows and target sums)", key, f"{q['rowsIn']} → {q['rowsOut']} rows", f"{int(rc['rows_in'])} → {int(rc['rows_out'])} rows", d_sum, TOL_MONEY, ok,
+              "Σ raw − Σ duplicates − Σ dropped = Σ clean")
+
     daily = run("daily_totals")
     eng = pd.DataFrame({"day": pd.to_datetime(R["daily"]["dates"]), "total": R["daily"]["target"], "n_rows": R["daily"]["rows"]})
     m = eng.merge(daily.assign(day=pd.to_datetime(daily["day"])), on="day", how="left", suffixes=("_js", "_sql")).fillna(0)
