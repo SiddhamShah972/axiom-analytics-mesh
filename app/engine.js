@@ -197,7 +197,7 @@
     if (a >= 1e9) return s + sym + (a / 1e9).toFixed(2) + 'B';
     if (a >= 1e6) return s + sym + (a / 1e6).toFixed(2) + 'M';
     if (a >= 1e4) return s + sym + (a / 1e3).toFixed(1) + 'k';
-    return s + sym + a.toFixed(a >= 100 ? 0 : 2);
+    return s + sym + (a >= 100 ? Math.round(a).toLocaleString('en-US') : a.toFixed(2));
   };
   U.fmtPct = (x, d = 1) => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x * 100).toFixed(d) + '%';
   U.fmtNum = (x, d = 0) => (Math.abs(x) >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : Math.abs(x) >= 1e4 ? (x / 1e3).toFixed(1) + 'k' : x.toFixed(d));
@@ -2145,6 +2145,9 @@
       drivers: { model, attribution, roi, leakage: { screen: screen.slice(0, 12), leaks, dropped: leakDrivers }, annualTarget: U.sum(daily.overall[cfg.target].slice(-28)) * 365 / 28, avgDailyCOGS, horizonTotal: fc.future.total },
       segments: seg ? Object.assign({}, seg, { Z: undefined }) : null,
       findings, verdicts, analysesRun: 5,
+      breakdown: Object.fromEntries(cfg.metrics.map((m) => [m, Object.fromEntries(cfg.dims.map((d) => [d, Object.entries(daily.dims[d]).map(([v, o]) => {
+        const c = U.sum(o[m].slice(-28)), p = U.sum(o[m].slice(-56, -28)); return { value: v, current: c, prior: p, pct: p ? c / p - 1 : 0 };
+      }).sort((a, b) => b.current - a.current)]))])),
     };
     if (seg) Object.defineProperty(state.segments, 'Z', { value: seg.Z, enumerable: false });
     // 9. streaming self-improvement (Learning view)
@@ -2262,11 +2265,52 @@
   }
   hooks.stream = stream;
 
+  /* ======================================================================
+     Ask AXIOM — offline rule-based parser (SPEC §8.4). Extension point: swap for an LLM call.
+     ====================================================================== */
+  function ask(state, q) {
+    const s = String(q || '').trim(), t = s.toLowerCase(), cfg = state.config, cur = cfg.currency || 'USD', $ = (x) => U.fmtMoney(x, cur);
+    const fc = state.forecast, an = state.anomalies, dr = state.drivers;
+    const out = (answer, view, kind) => ({ question: s, answer, view, kind });
+    let m = /what\s*if\s+([a-z_ ]+?)\s*([+-−]?\s*\d+(?:\.\d+)?)\s*%/i.exec(s);
+    if (m) {
+      const name = m[1].trim().replace(/\s+/g, '_').toLowerCase(), pct = parseFloat(m[2].replace(/\s|−/g, (c) => (c === '−' ? '-' : ''))) / 100;
+      const d = dr && dr.model && dr.model.drivers.find((x) => x.name.toLowerCase() === name || x.name.toLowerCase().includes(name));
+      if (!d) return out('No driver called "' + m[1].trim() + '". Available drivers: ' + ((dr && dr.model && dr.model.drivers.map((x) => x.name).join(', ')) || 'none') + '.', 'drivers', 'whatif');
+      const w = whatif(state, { [d.name]: pct });
+      return out('If ' + d.name + ' changes ' + U.fmtPct(pct, 0) + ', the model expects ' + cfg.target + ' to move ' + U.fmtPct(w.change) + ' (range ' + U.fmtPct(w.lo) + ' to ' + U.fmtPct(w.hi) + '): ' + $(w.base) + ' → ' + $(w.value) + ' over the next ' + fc.h + ' days.', 'drivers', 'whatif');
+    }
+    m = /([a-z_]+)\s+by\s+([a-z_]+)/i.exec(s);
+    if (m) {
+      const met = [cfg.target].concat(cfg.metrics).find((x) => x === m[1].toLowerCase() || (m[1].toLowerCase() === 'count' && x === '__count'));
+      const dim = cfg.dims.find((x) => x === m[2].toLowerCase());
+      if (met && dim && state.breakdown && state.breakdown[met] && state.breakdown[met][dim]) {
+        const rows = state.breakdown[met][dim].slice(0, 5);
+        return out(met + ' by ' + dim + ', last 28 days: ' + rows.map((r) => r.value + ' ' + (met === '__count' || met === 'units' ? U.fmtNum(r.current) : $(r.current)) + ' (' + U.fmtPct(r.pct) + ')').join('; ') + '.', 'drivers', 'breakdown');
+      }
+    }
+    if (/forecast|predict|next/.test(t))
+      return out('Next ' + fc.h + ' days: ' + $(fc.future.total) + ' ' + cfg.target + ' (90% range ' + $(fc.future.totalLo) + '–' + $(fc.future.totalHi) + '). Backtest error ' + pct2(fc.ensemble.wapeB) + ' vs ' + pct2(fc.ensemble.naiveWapeB) + ' naive.', 'forecast', 'forecast');
+    if (/anomal|incident|unusual|wrong/.test(t)) {
+      const v = an.incidents.filter((i) => i.verdict.status === 'verified').sort((a, b) => Math.abs((b.at[cfg.target] || b).impact) - Math.abs((a.at[cfg.target] || a).impact)).slice(0, 3);
+      return out(v.length ? v.length + ' of ' + an.incidents.filter((i) => i.verdict.status === 'verified').length + ' verified incidents by impact: ' + v.map((i) => '#' + i.n + ' ' + i.label + ' ' + i.startDate + ' (' + (i.explanation ? i.explanation.kind : '') + ', ' + i.metric + ' ' + U.fmtPct(i.rel, 0) + ')').join('; ') + '.' : 'No incidents passed the Critic.', 'anomalies', 'anomalies');
+    }
+    if (/segment|cluster/.test(t) && state.segments)
+      return out(state.segments.k + ' segments of ' + state.segments.entity.join(' × ') + ' (silhouette ' + state.segments.silhouette.toFixed(2) + '): ' + state.segments.clusters.map((c) => '"' + c.name + '" ' + c.size + ' (' + Math.round(c.share * 100) + '% of ' + cfg.target + ')').join(', ') + '.', 'segments', 'segments');
+    if (/roi|marketing/.test(t))
+      return out(dr && dr.roi ? 'Marginal ROI of ' + dr.roi.driver + ': ' + dr.roi.groups.map((g) => g.group + ' ' + U.fmtPct(g.roi, 0)).join(', ') + (dr.roi.recommendation ? '. Moving 10% of ' + dr.roi.recommendation.from + "'s budget to " + dr.roi.recommendation.to + ' adds ' + $(dr.roi.recommendation.gain) + '/yr.' : '.') : 'No spend-like driver in this dataset, so ROI is not available.', 'drivers', 'roi');
+    if (/why|driver|cause|change/.test(t) && dr && dr.attribution) {
+      const a = dr.attribution, mv = a.movers.slice(0, 3);
+      return out(cfg.target + ' moved ' + U.fmtPct(a.pct) + ' (' + $(a.delta) + ') in the last 28 days vs the prior 28. Biggest movers: ' + mv.map((x) => x.dim + '=' + x.value + ' ' + $(x.delta)).join(', ') + '.' + (a.mix ? ' Split: volume ' + $(a.mix.volume) + ', mix ' + $(a.mix.mix) + ', rate ' + $(a.mix.rate) + '.' : ''), 'drivers', 'why');
+    }
+    return out('Try: "forecast next month", "what went wrong?", "why did ' + cfg.target + ' change?", "what if ' + ((dr && dr.model && dr.model.drivers[0]) ? dr.model.drivers[0].name : 'price') + ' +5%", "' + cfg.target + ' by ' + (cfg.dims[0] || 'region') + '", "segments", "marketing ROI".', null, 'help');
+  }
+
   /* @@SECTIONS@@ */
 
   return {
     VERSION, U, data, parseCSV, toCSV, inferSchema, applySchema, datasetFromCSV,
-    run, stream, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
+    run, stream, ask, reprice, whatif, agents, strategist, narrator, CHART_IDS, critic,
     stats, Bus, AGENT_LIST, trustOf, makeAudit, verifyAudit, detectPII, aggregateDaily,
     _agents: { guardianRun, sentinelRun, profilerRun, oracleRun, tectonicRun, hawkPrepare, hawkFlags, hawkIncidents, hawkIForest, ruleBaseline, prf, lensFit, lensAttribution, lensROI, cartographerRun, whatifCalc, seriesAt, lensExplain },
   };

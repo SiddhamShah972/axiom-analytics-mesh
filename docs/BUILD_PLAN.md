@@ -45,9 +45,9 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Test: SPEC §10.4.
 
 ## M7 — UI shell & overview (§8)
-- [ ] Styles per §8.1 (light/dark, responsive), top bar, hash router, role switch, progress state, Ask box.
-- [ ] Chart helpers: line chart with band/markers/vlines/tooltip, HTML bar rows, scatter, network graph; all `ResizeObserver`-driven; explanation strip component.
-- [ ] Overview view.
+- [x] Styles per §8.1 (light/dark, responsive), top bar, hash router, role switch, progress state, Ask box.
+- [x] Chart helpers: line chart with band/markers/vlines/tooltip, HTML bar rows, scatter, network graph; all `ResizeObserver`-driven; explanation strip component.
+- [x] Overview view.
 
 ## M8 — Remaining views
 - [ ] Agent mesh (with replay animation, disabled under `prefers-reduced-motion`).
