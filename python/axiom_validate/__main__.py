@@ -403,6 +403,56 @@ def check_tree(key: str, R: dict, raw: pd.DataFrame) -> None:
     check("LMDI segment effects (numpy, from SQL totals)", key, "", "", eff_worst, TOL_MONEY, eff_worst <= TOL_MONEY, "volume and average-value cells, every dimension")
 
 
+def check_loop(key: str, R: dict, raw: pd.DataFrame) -> None:
+    """Closed loop (SPEC §12.4): synthetic control with scipy SLSQP and DiD with statsmodels HAC, rebuilt from the CSV."""
+    L = R.get("loop")
+    if not L:
+        return
+    from scipy.optimize import minimize
+    Q, cfg = sql_queries(), R["config"]
+    lit = lambda v: "'" + str(v).replace("'", "''") + "'"
+    kw = {"csv": str(DATA / f"{key}.csv").replace("'", "''"), "cols": ", ".join(q_ident(c) for c in raw.columns if not c.startswith("_")),
+          "time": q_ident(cfg["time"]), "target": q_ident(cfg["target"]), "start": L["preStart"], "end": L["postEnd"],
+          "unit": "concat_ws('|', " + ", ".join("CAST(" + q_ident(d) + " AS VARCHAR)" for d in L["unitDims"]) + ")",
+          "treated": " AND ".join(q_ident(d) + " = " + lit(v) for d, v in L["keys"].items())}
+    df = duckdb.connect().execute(Q["loop_daily"].format(**kw)).df()
+    d0 = pd.Timestamp(L["preStart"]); nPre, nW = L["nPre"], L["nPre"] + L["nPost"]
+    df["day"] = (pd.to_datetime(df["d"]) - d0).dt.days
+    df["w"] = df["day"] // 7
+    tre = df[df["treated"]].groupby("w")["y"].sum().reindex(range(nW), fill_value=0.0).to_numpy()
+    touched = set(df[df["treated"]]["unit"])
+    cells = df[~df["treated"] & ~df["unit"].isin(touched)].pivot_table(index="w", columns="unit", values="y", aggfunc="sum").reindex(range(nW)).fillna(0.0)
+    keep = [c for c in cells.columns if (cells[c].iloc[:nPre] > 0).all()]
+    keep = sorted(keep, key=lambda c: -cells[c].sum())[: L["maxUnits"]]
+    idx = lambda a: a / a[:nPre].mean()
+    x1, X = idx(tre), np.column_stack([idx(cells[c].to_numpy()) for c in keep])
+
+    def fit(y, Xs):
+        J = Xs.shape[1]
+        res = minimize(lambda w: np.sum((y[:nPre] - Xs[:nPre] @ w) ** 2), np.full(J, 1 / J), jac=lambda w: -2 * Xs[:nPre].T @ (y[:nPre] - Xs[:nPre] @ w),
+                       bounds=[(0, 1)] * J, constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1}], method="SLSQP", options={"ftol": 1e-12, "maxiter": 500})
+        syn = Xs @ res.x
+        pre, post = np.sqrt(np.mean((y[:nPre] - syn[:nPre]) ** 2)), np.sqrt(np.mean((y[nPre:] - syn[nPre:]) ** 2))
+        return res.x, y[nPre:].sum() / syn[nPre:].sum() - 1, post / max(pre, 1e-9)
+
+    w, eff, ratio = fit(x1, X)
+    ratios = [fit(X[:, j], np.delete(X, j, axis=1))[2] for j in range(X.shape[1])]
+    p = (1 + sum(r >= ratio for r in ratios)) / (1 + len(ratios))
+    check("Synthetic control effect (scipy SLSQP)", key, f"{L['sc']['effect']:+.4f}", f"{eff:+.4f}", abs(eff - L["sc"]["effect"]), 0.005,
+          abs(eff - L["sc"]["effect"]) <= 0.005 and len(keep) == L["sc"]["placebos"], f"{' · '.join(f'{k}={v}' for k, v in L['keys'].items())} from {L['date']}; {len(keep)} donor cells")
+    check("Synthetic control placebo p", key, f"{L['sc']['p']:.3f}", f"{p:.3f}", abs(p - L["sc"]["p"]), 1 / (1 + len(ratios)) + 1e-9,
+          abs(p - L["sc"]["p"]) <= 1 / (1 + len(ratios)) + 1e-9, "within one placebo rank")
+    # DiD: daily log ratio treated / control on a post dummy, Newey-West (Bartlett, lag 7, no small-sample correction)
+    day = df.groupby(["day", "treated"])["y"].sum().unstack(fill_value=0.0)
+    day = day[(day[True] > 0) & (day[False] > 0)]
+    t0 = (pd.Timestamp(L["date"]) - d0).days
+    y = np.log(day[True] / day[False]).to_numpy(); Xd = sm.add_constant((day.index.to_numpy() >= t0).astype(float))
+    hac = sm.OLS(y, Xd).fit(cov_type="HAC", cov_kwds={"maxlags": 7, "use_correction": False})
+    db, dse = abs(hac.params[1] - L["did"]["beta"]), abs(hac.bse[1] - L["did"]["se"]) / hac.bse[1]
+    check("DiD with Newey-West SE (statsmodels HAC)", key, f"β {L['did']['beta']:+.6f} se {L['did']['se']:.6f}", f"β {hac.params[1]:+.6f} se {hac.bse[1]:.6f}",
+          max(db, dse), 1e-5, db <= 1e-5 and dse <= 1e-4 and len(y) == L["did"]["n"], f"{len(y)} days, lag 7")
+
+
 # ---------------------------------------------------------------- main
 def main() -> int:
     res_path = DATA / "engine_results.json"
@@ -417,7 +467,7 @@ def main() -> int:
               R["quality"]["rowsOut"] == len(df))
         for fn in (lambda: check_ols(key, R, df), lambda: check_hw(key, R), lambda: check_iforest(key, R, df),
                    lambda: check_segments(key, R), lambda: check_audit(key, R), lambda: check_sql(key, R, raw),
-                   lambda: check_tree(key, R, raw)):
+                   lambda: check_tree(key, R, raw), lambda: check_loop(key, R, raw)):
             try:
                 fn()
             except Exception as e:  # a crash is a failed check, not a silent pass

@@ -67,6 +67,13 @@ for (const [key, ds] of Object.entries(sets)) {
         byDim: Object.fromEntries(Object.keys(a.byDim).map((d) => [d, { levels: F.levels[d], cmp: agg(a.window.cmp, d).map(tot), cur: agg(a.window.cur, d).map(tot),
           cells: a.byDim[d].map((c) => ({ value: c.value, factor: c.factor, effect: r6(c.effect) })) }])) };
     })() : null,
+    loop: st.loop && st.loop.ok ? (() => {
+      // closed-loop measurement for the DuckDB + scipy + statsmodels re-computation
+      const L = st.loop;
+      return { keys: L.keys, date: L.date, unitDims: L.unitDims, preStart: L.preStart, postEnd: L.postEnd, nPre: L.nPre, nPost: L.nPost, maxUnits: 60,
+        did: { beta: r6(L.did.beta), se: r6(L.did.se), effect: r6(L.did.effect), p: r6(L.did.p), n: L.did.n },
+        sc: { effect: r6(L.sc.effect), p: r6(L.sc.p), placebos: L.sc.placebos, ratio: r6(L.sc.ratio), weights: L.sc.weights.map((w) => ({ unit: w.unit, w: r6(w.w) })) } };
+    })() : null,
     iforest: ev ? {
       features: st.anomalies.iforest.features, trees: 100, sample: 256, nFlagged: st.anomalies.iforest.nFlagged,
       segmentTruthIds: (ds.truth || []).filter((t) => t.type === 'break' || t.type === 'duplicate').map((t) => t.id),

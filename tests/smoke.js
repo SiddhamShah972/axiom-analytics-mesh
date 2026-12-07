@@ -30,7 +30,8 @@ for (const [name, make] of [['retail', () => A.data.retail(7)], ['bank', () => A
       '; top swing ' + dc.tornado.bars[0].input + ' ±' + m(dc.tornado.bars[0].swing / 2) + (o ? '; optimiser +' + m(o.value) + '/yr (heuristic ' + m(o.heuristic) + ')' : ''));
   }
   if (s.learning) console.log('Learning: adaptive WAPE ' + pct(s.learning.summary.adaptiveWape) + ' vs static ' + pct(s.learning.summary.staticWape) + '; alarms ' + s.learning.summary.alarms + ' (first ' + s.learning.summary.firstAlarm + ')');
-  console.log('Actions:'); s.actions.slice(0, 6).forEach((a) => console.log('  ' + a.priority + '. ' + a.title + ' — ' + a.impactLabel + ' [' + a.owner + ', ' + Math.round(a.confidence * 100) + '%]'));
+  if (s.loop) console.log('Loop: ' + (s.loop.ok ? s.loop.sentence : s.loop.reason));
+  console.log('Actions (by score):'); s.actions.slice(0, 6).forEach((a) => console.log('  ' + a.priority + '. ' + a.title + ' — ' + a.impactLabel + ' [' + a.owner + ', ' + Math.round(a.confidence * 100) + '%, score ' + A.U.fmtMoney(a.score) + ']'));
   console.log('Value identified: ' + A.U.fmtMoney(s.impact.total) + ' (' + A.U.fmtMoney(s.impact.annual) + '/yr + ' + A.U.fmtMoney(s.impact.oneOff) + ' one-off)');
   console.log('Messages: ' + s.messages.length + ', dialogues: ' + [1, 2, 3, 4, 5, 6].map((d) => d + ':' + s.messages.filter((m) => m.dialogue === d).length).join(' ') + '; audit ' + s.audit.length + ' entries, chain ' + (A.verifyAudit(s.audit) === -1 ? 'verified' : 'BROKEN'));
   console.log('Timings (ms): ' + Object.entries(s.timings).map(([k, v]) => k + ' ' + v.toFixed(0)).join(', '));

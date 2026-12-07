@@ -73,10 +73,10 @@ test('every chart has the three explanation lines', () => {
   assert.ok(s.narrative.headline.length > 20 && s.narrative.brief.length >= 4);
 });
 
-test('actions carry traceable formulas and are ranked by impact × confidence', () => {
+test('actions carry traceable formulas and are ranked by insight score', () => {
   const s = state('retail');
   assert.ok(s.actions.length >= 5);
-  for (let i = 1; i < s.actions.length; i++) assert.ok(s.actions[i - 1].impact * s.actions[i - 1].confidence >= s.actions[i].impact * s.actions[i].confidence);
+  for (let i = 1; i < s.actions.length; i++) assert.ok(s.actions[i - 1].score >= s.actions[i].score);
   assert.ok(s.actions.every((a) => a.formula && a.owner && isFinite(a.impact)));
   const r2 = A.reprice(s, { analystHours: 80 });
   const a1 = s.actions.find((a) => a.kind === 'automation'), a2 = r2.actions.find((a) => a.kind === 'automation');

@@ -51,3 +51,11 @@ SELECT win, CAST({dim} AS VARCHAR) AS value, SUM(CAST({target} AS DOUBLE)) AS t,
        COUNT(*) AS r, COUNT(DISTINCT {entity}) AS e
 FROM w WHERE win IS NOT NULL
 GROUP BY 1, 2;
+
+-- name: loop_daily
+-- Closed loop (SPEC §12.4): daily target per control cell ({unit}) and whether the row belongs to the treated segment ({treated}).
+WITH clean AS (SELECT DISTINCT {cols} FROM read_csv_auto('{csv}', all_varchar = true))
+SELECT CAST({time} AS DATE) AS d, {unit} AS unit, ({treated}) AS treated, SUM(CAST({target} AS DOUBLE)) AS y
+FROM clean
+WHERE {target} IS NOT NULL AND CAST({time} AS DATE) BETWEEN DATE '{start}' AND DATE '{end}'
+GROUP BY 1, 2, 3;

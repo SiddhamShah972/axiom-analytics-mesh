@@ -206,7 +206,7 @@
     h += '<div class="grid" style="margin-top:1rem">';
     h += '<div class="span-8">' + card('overview.main', tgt + ': last ' + back + ' days and the next ' + fc.h + ' (' + money(fc.future.total) + ' forecast)', 'actual · forecast · 90% band', '<div class="chart" data-plot="main"></div>' + legend([{ label: 'Actual', color: 'var(--ink)' }, { label: 'Forecast', color: 'var(--accent)' }, { label: 'Verified incident', color: 'var(--accent)', dot: true }])) + '</div>';
     h += '<div class="span-4">' + card('overview.mesh', st.messages.length + ' messages between 11 agents + Conductor', { html: '<a href="#mesh">open mesh →</a>' }, '<div class="chart" data-plot="minimesh"></div>') + '</div>';
-    h += '<div class="span-7">' + actionsCard() + '</div>';
+    h += '<div class="span-7" data-slot="actions">' + actionsCard() + '</div>';
     h += '<div class="span-5"><section class="card"><header><h2>Executive brief</h2></header><ul class="brief">' + st.narrative.brief.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul></section></div>';
     h += '</div>';
     $('view').innerHTML = h;
@@ -223,7 +223,7 @@
   function actionsCard(limit) {
     const st = S.st, acts = st.actions.slice(0, limit || 8);
     const rows = acts.map((a) => '<tr><td class="num">' + a.priority + '</td><td><div>' + esc(a.title) + '</div><details><summary class="small">How this $ is computed</summary><div class="formula">' + esc(a.formula) + '</div></details></td><td>' + esc(a.owner) + '</td><td class="num">' + esc(a.impactLabel) + '</td><td class="num">' + Math.round(a.confidence * 100) + '%</td></tr>').join('');
-    return '<section class="card"><header><h2>Ranked actions — top: ' + esc(st.actions[0].owner) + ', ' + esc(st.actions[0].impactLabel) + '</h2><span class="sub">sorted by impact × confidence</span></header><div class="tablewrap"><table><thead><tr><th class="num">#</th><th>Action</th><th>Owner</th><th class="num">Impact</th><th class="num">Conf.</th></tr></thead><tbody>' + rows + '</tbody></table></div><p class="small muted">Impacts use editable assumptions (Data view). One-off values are losses already incurred; /yr values recur.</p></section>';
+    return '<section class="card"><header><h2>Ranked actions — top: ' + esc(st.actions[0].owner) + ', ' + esc(st.actions[0].impactLabel) + '</h2><span class="sub">sorted by score: impact × confidence × urgency × controllability</span></header><div class="tablewrap"><table><thead><tr><th class="num">#</th><th>Action</th><th>Owner</th><th class="num">Impact</th><th class="num">Conf.</th></tr></thead><tbody>' + rows + '</tbody></table></div><p class="small muted">Impacts use editable assumptions (Data view). One-off values are losses already incurred; /yr values recur.</p></section>';
   }
 
   /* ---------- views registry (remaining views in M8) ---------- */
@@ -615,7 +615,7 @@
     if (top.length) {
       const cols = visCols(top[0].row);
       cells.push(span(12, '<section class="card"><header><h2>Top ' + top.length + ' rows by isolation score</h2><span class="sub">PII masked by Guardian</span></header><div class="tablewrap"><table><thead><tr><th class="num">Score</th>' + (ev && ev.labelled ? '<th>Label</th>' : '') + cols.map((c) => '<th>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>' +
-        top.map((t) => '<tr><td class="num">' + t.score.toFixed(3) + '</td>' + (ev && ev.labelled ? '<td>' + (t.label ? '<span class="badge ok">✓ true</span>' : '<span class="badge">false</span>') + '</td>' : '') + cols.map((c) => '<td' + (typeof t.row[c] === 'number' ? ' class="num"' : '') + '>' + esc(t.row[c] === null ? '' : t.row[c]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div></section>'));
+        top.map((t) => '<tr><td class="num">' + t.score.toFixed(3) + '</td><td class="small reasons">' + (t.reasons || []).map((r) => esc(r)).join('<br>') + '</td>' + (ev && ev.labelled ? '<td>' + (t.label ? '<span class="badge ok">✓ true</span>' : '<span class="badge">false</span>') + '</td>' : '') + cols.map((c) => '<td' + (typeof t.row[c] === 'number' ? ' class="num"' : '') + '>' + esc(t.row[c] === null ? '' : t.row[c]) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div></section>'));
     }
     if (gt) {
       cells.push(span(12, card('anomalies.scorecard', 'Ground truth: ' + gt.detected + ' of ' + gt.total + ' injected incidents caught; verified-incident precision ' + pctAbs(gt.precision, 0), 'synthetic data only',
@@ -769,7 +769,7 @@
         (sc.columns.some((c) => c.hidden) ? note(sc.columns.filter((c) => c.hidden).length + ' ground-truth column(s) starting with "_" are hidden from every agent and used only for scoring.') : '') + '</section>'));
       const as = cfg.assumptions, LBL = { safetyStockDays: 'Safety stock (days)', carryingCost: 'Carrying cost (/yr)', analystHours: 'Analyst hours per investigation', analystCost: 'Analyst cost ($/h)', cyclesPerYear: 'Investigation cycles per year', segmentUplift: 'Segment uplift', fraudLoss: 'Fraud loss rate' };
       cells.push(span(12, '<section class="card"><header><h2>Assumptions — total value identified <span id="asTotal" class="num">' + money(st.impact.total) + '</span></h2><span class="sub">re-runs the Strategist instantly</span></header><form id="asForm" class="form-grid">' +
-        Object.keys(as).map((k) => '<label>' + esc(LBL[k] || k) + '<input type="number" step="any" min="0" data-as="' + esc(k) + '" value="' + esc(as[k]) + '"></label>').join('') + '</form><div id="asActions" style="margin-top:.8rem">' + actionsCard(5) + '</div></section>'));
+        Object.keys(as).filter((k) => typeof as[k] === 'number').map((k) => '<label>' + esc(LBL[k] || k) + '<input type="number" step="any" min="0" data-as="' + esc(k) + '" value="' + esc(as[k]) + '"></label>').join('') + '</form><div id="asActions" style="margin-top:.8rem">' + actionsCard(5) + '</div></section>'));
     }
     $('view').innerHTML = h + grid(cells);
     bindData();
@@ -832,7 +832,7 @@
       const vals = {}; let ok = true;
       qa('[data-as]').forEach((i) => { const v = Number(i.value); if (i.value === '' || !isFinite(v) || v < 0) ok = false; else vals[i.getAttribute('data-as')] = v; });
       if (!ok) return;
-      S.assumptions = vals; S.st = A.reprice(S.st, vals);
+      S.assumptions = Object.assign({}, S.assumptions || {}, vals); S.st = A.reprice(S.st, S.assumptions);
       $('asTotal').textContent = money(S.st.impact.total);
       $('asActions').innerHTML = actionsCard(5);
     });
@@ -1340,5 +1340,161 @@
 
   LABELS.decide = 'Decide'; LABELS.tree = 'Driver tree';
   Object.assign(VIEWS, { decide: vDecide, tree: vTree });
+  if (S.st) X.render();
+})();
+
+/* v1.1 closed loop: Now-what cards, insight scores, measurement and the decision log (SPEC §12.4). */
+(function () {
+  'use strict';
+  const A = window.AXIOM, U = A.U, X = A.ui._;
+  const { esc, S, $, money, pct, pctAbs, card, viewHead, VIEWS, LABELS, lineChart, legend } = X;
+  const q = (sel, root) => (root || document).querySelector(sel);
+  const qa = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const grid = (cells) => '<div class="grid" style="margin-top:1rem">' + cells.join('') + '</div>';
+  const span = (n, html) => '<div class="span-' + n + '">' + html + '</div>';
+  const note = (t) => '<p class="small muted">' + esc(t) + '</p>';
+  const fmtP = (p) => (p < 0.001 ? '< 0.001' : p.toFixed(3));
+  const log = () => (S.log = S.log || A.decisions.create());
+  // headline verdict: an effect counts only when both methods agree and both are significant
+  const sig = (L) => L.significant;
+  const mTitle = (L) => !L || !L.ok ? 'Measure an effect' : 'Did ' + L.label + ' change after ' + L.date + '? ' + (sig(L) ? 'Yes: ' + pct(L.sc.effect) + ' (synthetic control)' : !L.agree ? 'Unclear: the methods disagree' : 'Not clearly: ' + pct(L.sc.effect) + ', within placebo noise or not significant');
+  const AG = (id) => { const a = (S.st.agents || []).find((x) => x.id === id); return a ? a.name : id; };
+
+  // one Now-what card: seven fields, the score and both formulas
+  function nowCard(a) {
+    const c = a.card, f = (k, v) => '<div><dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>';
+    return '<section class="card nw' + (a.priority > 5 ? ' beyond5' : '') + '"><header><h2><span class="rank">' + a.priority + '</span> ' + esc(c.action) + '</h2><span class="sub">score ' + esc(money(a.score)) + '</span></header>' +
+      '<dl class="nwf">' + f('Finding', c.finding) + f('Why it matters', c.why) + f('Owner', c.owner) + f('Deadline', c.deadline + ' (' + c.deadlineDays + ' days after the data ends)') + f('Expected value', c.expectedLabel + ' (impact × confidence)') + f('Cost of delay', c.delayLabel) + f('Recommended by', AG(a.agent)) + '</dl>' +
+      '<details><summary class="small">How the score is computed</summary><div class="formula">' + esc(a.scoreFormula) + '</div></details>' +
+      '<details><summary class="small">How this $ is computed</summary><div class="formula">' + esc(a.formula) + '</div></details>' +
+      '<div class="filters"><button class="btn small" type="button" data-log="' + esc(a.id) + '">Log decision</button>' + (a.measure ? '<span class="small muted">measurable: ' + esc(Object.entries(a.measure.keys).map(([k, v]) => k + '=' + v).join(' · ')) + '</span>' : '') + '</div></section>';
+  }
+  function scoresTable(st) {
+    const kinds = [...new Set(st.actions.map((a) => a.controlKey))];
+    const rows = st.actions.map((a) => '<tr><td class="num">' + a.priority + '</td><td>' + esc(a.title) + '</td><td class="num">' + esc(a.impactLabel) + '</td><td class="num">' + a.confidence.toFixed(2) + '</td><td class="num">' + a.urgency.toFixed(2) + '</td><td class="num">' + a.control.toFixed(2) + '</td><td class="num"><b>' + esc(money(a.score)) + '</b></td></tr>').join('');
+    const ed = kinds.map((k) => '<label class="small ctl-in">' + esc(A.insight.CONTROL_LABEL[k] || k) + ' <input type="number" min="0" max="1" step="0.05" data-ctl="' + esc(k) + '" value="' + st.actions.find((a) => a.controlKey === k).control + '" aria-label="' + esc('Controllability: ' + (A.insight.CONTROL_LABEL[k] || k)) + '"></label>').join('');
+    return '<div class="tablewrap"><table><thead><tr><th class="num">#</th><th>Action</th><th class="num">Impact</th><th class="num">Conf.</th><th class="num">Urgency</th><th class="num">Control</th><th class="num">Score</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<h3 class="small" style="margin:.8rem 0 .3rem">Controllability by action kind (0–1, editable)</h3><div class="filters ctl">' + ed + '</div>';
+  }
+  function measureForm(st, L) {
+    const F = st.facts, opts = [];
+    if (F) for (const d of Object.keys(F.dims)) for (const v of F.levels[d].slice().sort()) if (F.levels[d].length <= 60) opts.push(d + '=' + v);
+    const cur = L && L.ok ? Object.entries(L.keys).map(([k, v]) => k + '=' + v).join('') : opts[0];
+    const date = L && L.ok ? L.date : st.daily.dates[Math.max(0, st.daily.n - 60)];
+    return '<form id="mForm" class="filters" style="align-items:end">' +
+      '<label class="small">Segment<br><select id="mSeg">' + opts.map((o) => '<option' + (o === cur ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select></label>' +
+      '<label class="small">From<br><input type="date" id="mDate" value="' + esc(date) + '" min="' + esc(st.daily.dates[0]) + '" max="' + esc(st.daily.dates[st.daily.n - 1]) + '"></label>' +
+      '<label class="small">Expected direction<br><select id="mDir"><option value="-1"' + (L && L.intended === -1 ? ' selected' : '') + '>down</option><option value="1"' + (L && L.intended === 1 ? ' selected' : '') + '>up</option><option value="0"' + (L && L.intended === null ? ' selected' : '') + '>either</option></select></label>' +
+      '<button class="btn primary" type="submit">Measure</button></form>';
+  }
+  function measureBody(L) {
+    if (!L || !L.ok) return note(L ? L.reason : 'Pick a segment and a date.');
+    const k = (lbl, v, n) => '<div class="kpi"><div class="lbl">' + esc(lbl) + '</div><div class="val num">' + esc(v) + '</div><div class="note">' + esc(n) + '</div></div>';
+    return '<div class="kpis kpis-4">' + k('Synthetic control', pct(L.sc.effect), 'placebo p ' + fmtP(L.sc.p) + ' · ' + L.sc.placebos + ' placebos') + k('Diff-in-diff', pct(L.did.effect), '95% CI ' + pct(L.did.ci[0]) + ' to ' + pct(L.did.ci[1])) + k('Newey–West p', fmtP(L.did.p), 'lag ' + L.did.lag + ' · ' + L.did.n + ' days') + k('Verdict', L.success === true ? 'confirmed' : L.success === false ? 'not confirmed' : sig(L) ? 'significant' : L.agree ? 'not significant' : 'methods disagree', L.intended === null ? 'no direction set' : 'expected ' + (L.intended < 0 ? 'down' : 'up')) + '</div>' +
+      '<h3 class="small" style="margin:.8rem 0 .2rem">' + esc(L.label) + ' vs its synthetic twin (weekly, indexed to the pre-period mean)</h3><div class="chart" data-plot="mtwin"></div>' + legend([{ label: L.label, color: 'var(--ink)' }, { label: 'Synthetic control', color: 'var(--accent)' }]) +
+      '<h3 class="small" style="margin:.8rem 0 .2rem">Gap to the synthetic twin: ' + esc(L.label) + ' vs ' + L.placebos.length + ' placebo cells</h3><div class="chart" data-plot="mgap"></div>' + legend([{ label: L.label, color: 'var(--ink)' }, { label: 'Placebo cells', color: 'var(--context)' }]) +
+      note('Donor weights: ' + L.sc.weights.slice(0, 6).map((w) => w.unit + ' ' + pctAbs(w.w, 0)).join(', ') + (L.sc.weights.length > 6 ? ' and ' + (L.sc.weights.length - 6) + ' more' : '') + '. Pre-period fit RMSPE ' + (L.sc.preRMSPE * 100).toFixed(1) + '% of the mean; post/pre RMSPE ratio ' + L.sc.ratio.toFixed(1) + '. Window ' + L.preStart + ' → ' + L.postEnd + '.');
+  }
+  function drawMeasure(L) {
+    if (!L || !L.ok) return;
+    const vl = [{ i: L.nPre, label: L.date }];
+    lineChart(q('[data-plot=mtwin]'), { dates: L.weeks, series: [{ name: 'Synthetic control', values: L.sc.synthetic, style: 'accent', width: 2.5, label: 'Synthetic' }, { name: L.label, values: L.sc.treated, style: 'ink', label: L.label }], vlines: vl, yFmt: (v) => v.toFixed(2), height: 240, aria: L.label + ' and its synthetic control, weekly index' });
+    const gap = L.sc.treated.map((v, t) => v - L.sc.synthetic[t]);
+    lineChart(q('[data-plot=mgap]'), { dates: L.weeks, series: L.placebos.map((p) => ({ name: p.unit, values: p.gap, style: 'context', width: 1, label: false })).concat([{ name: L.label, values: gap, style: 'ink', width: 2.5, label: L.label }]), vlines: vl, zero: true, yFmt: (v) => v.toFixed(2), height: 220, aria: 'Gap to synthetic control for ' + L.label + ' and each placebo cell' });
+  }
+  function logTable() {
+    const L = log();
+    const rows = L.entries.map((e) => {
+      const o = e.outcome, out = !o ? (e.measure && e.measure.date ? '<button class="btn small" type="button" data-measure="' + esc(e.id) + '">Measure</button>' : '<span class="small muted">' + (e.measure ? 'set a date in Measure' : 'not measurable from segment data') + '</span>')
+        : !o.ok ? '<span class="small muted">' + esc(o.reason) + '</span>'
+        : '<span class="badge ' + (o.success ? 'ok">✓ confirmed' : o.success === false ? 'bad">✕ not confirmed' : '">measured') + '</span> <span class="small">' + esc('SC ' + pct(o.sc) + ', DiD ' + pct(o.did) + ' (p ' + fmtP(o.didP) + ')') + (o.trustAfter !== undefined ? '<br>' + esc(AG(e.agent) + ' trust ' + pctAbs(o.trustBefore, 0) + ' → ' + pctAbs(o.trustAfter, 0)) : '') + '</span>';
+      return '<tr><td>' + esc(e.id) + '</td><td>' + esc(e.title) + '<div class="small muted">' + esc(e.evidence.join(', ') || 'no finding') + '</div></td><td>' + esc(e.decidedBy) + '<div class="small muted">' + esc(e.decidedOn) + '</div></td><td>' + esc(e.measure && e.measure.date ? Object.entries(e.measure.keys).map(([k, v]) => k + '=' + v).join(' · ') + ' from ' + e.measure.date : '—') + '</td><td>' + out + '</td></tr>';
+    }).join('');
+    return '<div class="filters" style="align-items:end"><label class="small">Decided by<br><input type="text" id="decBy" maxlength="80" value="' + esc(S.decBy || 'Analyst') + '"></label>' +
+      '<button class="btn small" type="button" id="logExport"' + (L.entries.length ? '' : ' disabled') + '>Export JSON</button><label class="btn small" style="cursor:pointer">Import JSON<input type="file" id="logImport" accept="application/json,.json" hidden></label><span class="small muted" id="logMsg" role="status" aria-live="polite"></span></div>' +
+      (L.entries.length ? '<div class="tablewrap"><table><thead><tr><th>ID</th><th>Decision and evidence</th><th>By</th><th>Measured on</th><th>Outcome</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : note('No decisions yet. Use "Log decision" on a card above; measured outcomes update the recommending agent\'s trust.')) +
+      note('Kept in this browser tab only; export to keep it. Imported files are treated as text.');
+  }
+
+  function vAct() {
+    const st = S.st, acts = st.actions;
+    S.mres = S.mres && S.mres.__st === st ? S.mres : Object.assign({}, st.loop || {}, { __st: st });
+    const L = S.mres;
+    let h = viewHead('Act', 'what to do, by when, and did it work');
+    const a0 = acts[0];
+    h += '<p class="headline">' + esc('Do first: ' + a0.title.replace(/ \(.*$/, '') + ' — ' + a0.owner + ' by ' + a0.card.deadline + (a0.card.delay ? '; every week of waiting costs ' + money(a0.card.delay) : '') + '.') + '</p>';
+    const cells = acts.map((a) => span(6, nowCard(a)));
+    cells.push(span(12, card('act.scores', 'Why this order: score = impact × confidence × urgency × controllability', 'edit controllability to re-rank', scoresTable(st), 'tech')));
+    cells.push(span(12, card('act.measure', mTitle(L), 'synthetic control + difference-in-differences', measureForm(st, L) + '<div id="mOut">' + measureBody(L) + '</div>', 'tech')));
+    cells.push(span(12, '<section class="card"><header><h2>Decision log — ' + log().entries.length + ' decision' + (log().entries.length === 1 ? '' : 's') + '</h2><span class="sub">what was decided, on what evidence, by whom, and what happened</span></header><div id="logBox">' + logTable() + '</div></section>'));
+    $('view').innerHTML = h + grid(cells);
+    drawMeasure(L);
+    bindAct();
+  }
+  function bindAct() {
+    const st = S.st;
+    qa('[data-ctl]').forEach((inp) => inp.addEventListener('change', () => {
+      const v = U.clamp(parseFloat(inp.value), 0, 1); if (!isFinite(v)) return;
+      S.assumptions = Object.assign({}, S.assumptions || {}, { controllability: Object.assign({}, (S.assumptions || {}).controllability || {}, { [inp.getAttribute('data-ctl')]: v }) });
+      S.st = A.reprice(S.st, S.assumptions); vAct();
+    }));
+    const f = q('#mForm');
+    if (f) f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const [d, ...rest] = q('#mSeg').value.split('='), dir = +q('#mDir').value;
+      S.mres = Object.assign(A.measure.run(st, { keys: { [d]: rest.join('=') }, date: q('#mDate').value, intended: dir || null }), { __st: st });
+      const sec = q('[data-chart="act.measure"]');
+      q('h2', sec).textContent = mTitle(S.mres);
+      q('#mOut').innerHTML = measureBody(S.mres); drawMeasure(S.mres);
+      const ex = q('[data-explain="act.measure"]', sec); if (ex) ex.lastElementChild.innerHTML = '<b>So what:</b> ' + esc(S.mres.ok ? S.mres.sentence : S.mres.reason);
+    });
+    bindLog();
+    qa('[data-log]').forEach((b) => b.addEventListener('click', () => {
+      const a = st.actions.find((x) => x.id === b.getAttribute('data-log'));
+      const m = a.measure && S.mres && S.mres.ok && JSON.stringify(S.mres.keys) === JSON.stringify(a.measure.keys) ? { keys: S.mres.keys, date: S.mres.date, intended: S.mres.intended } : null;
+      const e = A.decisions.add(log(), st, a, { decidedBy: S.decBy || 'Analyst', measure: m || undefined });
+      redrawLog('Logged ' + e.id + ': ' + a.title.slice(0, 60) + (a.title.length > 60 ? '…' : ''));
+    }));
+  }
+  function redrawLog(msg) {
+    const box = q('#logBox'); if (!box) return;
+    box.innerHTML = logTable(); bindLog();
+    const h2 = box.parentNode.querySelector('h2'), n = log().entries.length; h2.textContent = 'Decision log — ' + n + ' decision' + (n === 1 ? '' : 's');
+    if (msg) q('#logMsg').textContent = msg;
+  }
+  function bindLog() {
+    const by = q('#decBy'); if (by) by.addEventListener('input', () => { S.decBy = by.value; });
+    qa('[data-measure]').forEach((b) => b.addEventListener('click', () => {
+      const id = b.getAttribute('data-measure'), o = A.decisions.measure(log(), S.st, id);
+      redrawLog(o.ok ? id + ': ' + (o.success ? 'confirmed' : o.success === false ? 'not confirmed' : 'measured') + (o.trustAfter !== undefined ? '; trust updated' : '') : o.reason);
+    }));
+    const ex = q('#logExport');
+    if (ex) ex.addEventListener('click', () => {
+      const url = URL.createObjectURL(new Blob([A.decisions.toJSON(log())], { type: 'application/json' })), a = document.createElement('a');
+      a.href = url; a.download = 'axiom-decisions.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 0);
+    });
+    const im = q('#logImport');
+    if (im) im.addEventListener('change', () => {
+      const file = im.files && im.files[0]; if (!file) return;
+      if (file.size > 2e6) { q('#logMsg').textContent = 'File too large (max 2 MB).'; return; }
+      const r = new FileReader();
+      r.onload = () => { const res = A.decisions.fromJSON(String(r.result)); if (!res.ok) { q('#logMsg').textContent = res.reason; return; } S.log = res.log; redrawLog('Imported ' + res.log.entries.length + ' decisions.'); };
+      r.readAsText(file);
+    });
+  }
+
+  // Overview: the top 5 Now-what actions (what the Executive role reads first)
+  const vOverview1 = VIEWS.overview;
+  VIEWS.overview = function () {
+    vOverview1();
+    const st = S.st, top = st.actions.slice(0, 5);
+    const slot = q('[data-slot=actions]');
+    if (slot) slot.innerHTML = '<section class="card"><header><h2>Now what: top 5 by score</h2><span class="sub"><a href="#act">all cards and the decision log →</a></span></header><div class="tablewrap"><table><thead><tr><th class="num">#</th><th>Action and finding</th><th>Owner · deadline</th><th class="num">Expected · cost of delay</th></tr></thead><tbody>' +
+      top.map((a) => '<tr><td class="num">' + a.priority + '</td><td>' + esc(a.title) + '<div class="small muted">' + esc(a.card.finding) + '</div><details><summary class="small">How this $ is computed</summary><div class="formula">' + esc(a.formula) + '</div></details></td><td>' + esc(a.owner) + '<div class="small muted">by ' + esc(a.card.deadline) + '</div></td><td class="num">' + esc(a.card.expectedLabel) + '<div class="small muted">' + esc(a.card.delay === null ? 'delay: none quantified' : money(a.card.delay) + '/week') + '</div></td></tr>').join('') +
+      '</tbody></table></div><p class="small muted">Score = impact × confidence × urgency × controllability (editable in Act). One-off values are losses already incurred; /yr values recur.</p></section>';
+  };
+
+  LABELS.act = 'Act';
+  VIEWS.act = vAct;
   if (S.st) X.render();
 })();

@@ -82,10 +82,10 @@ Work top to bottom. Each milestone ends with: tests green → commit → tick th
 - [x] Tests for SPEC §12.6.3; view matrix without console errors.
 
 ## M14 — Insight scoring and closed loop (SPEC §12.4)
-- [ ] Scores, urgency, controllability assumptions; Now-what cards; Executive top 5.
-- [ ] Isolation-forest flag reasons.
-- [ ] `AXIOM.measure`: DiD + synthetic control with placebo; decision log with JSON export/import; trust update.
-- [ ] Tests for SPEC §12.6.4.
+- [x] Scores, urgency, controllability assumptions; Now-what cards; Executive top 5.
+- [x] Isolation-forest flag reasons.
+- [x] `AXIOM.measure`: DiD + synthetic control with placebo; decision log with JSON export/import; trust update.
+- [x] Tests for SPEC §12.6.4.
 
 ## M15 — Lineage and data health (SPEC §12.5)
 - [ ] Metric definitions, data contracts and badges, reconciliation gate.
