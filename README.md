@@ -6,6 +6,8 @@ AXIOM is a business and data analysis platform built the way a senior analyst at
 
 **Status:** v1.1 built. All milestones in [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md) are done, including the v1.1 decision layer (M11–M15). 78 unit tests and 55 Python cross-validation checks pass, and a full mesh run takes about 1.1–1.5 s per demo dataset. Open `app/index.html` through any static server; there is no build step and no backend.
 
+**Live demo:** <https://siddhamshah972.github.io/axiom-analytics-mesh/>. It runs entirely in your browser on synthetic data, with no sign-up, no backend and no uploads. A short welcome panel suggests a path through it.
+
 ![AXIOM overview on the retail demo](docs/screenshots/overview.jpg)
 
 ---
@@ -97,6 +99,8 @@ cd python && pip install -r requirements.txt && python -m axiom_validate   # cro
 ```
 
 In the app, choose a dataset (Retail, Bank or Upload CSV), a role (Analyst, Executive or Auditor), and ask questions such as "what if price +5%", "revenue by region", "why did revenue change", "chance of hitting target", "what should we do?" or "did West really drop?". The Data view maps the columns of an uploaded CSV to roles, edits the business assumptions behind every dollar figure, shows the data contract and reconciliation, and takes an optional control total. Click any KPI tile or "Trace" button to see where a number comes from.
+
+The live demo is the `app/` folder served as-is by GitHub Pages: [`.github/workflows/pages.yml`](.github/workflows/pages.yml) runs the tests and smoke run, then publishes `app/` on every push to `main`. To host your own copy, fork the repo and set Settings → Pages → Source to "GitHub Actions".
 
 The project was built with Claude Code from [`CLAUDE.md`](CLAUDE.md), [`docs/SPEC.md`](docs/SPEC.md) and [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md). Design notes are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and the judgement calls made along the way are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 

@@ -241,6 +241,7 @@
   function render() {
     const v = route();
     document.querySelectorAll('#nav a').forEach((a) => a.setAttribute('aria-current', a.getAttribute('href') === '#' + v ? 'page' : 'false'));
+    centerNav();
     document.title = 'AXIOM — ' + LABELS[v];
     if (S.replay) { clearTimeout(S.replay); S.replay = null; }
     hideTip();
@@ -248,6 +249,21 @@
     if (!S.st) { if (v === 'data' && VIEWS.data) VIEWS.data(); else $('view').innerHTML = '<p class="muted">Running the mesh…</p>'; return; }
     try { (VIEWS[v] || (() => { $('view').innerHTML = viewHead(LABELS[v]) + '<p class="muted">Coming soon.</p>'; }))(); }
     catch (e) { console.error(e); $('view').innerHTML = '<div class="err">Could not render this view: ' + esc(e.message) + '</div>'; }
+  }
+  // keep the current tab visible in the scrollable nav and fade the edge that hides more tabs
+  function navEdges() {
+    const n = $('nav'), max = n.scrollWidth - n.clientWidth;
+    n.classList.toggle('more-l', n.scrollLeft > 4);
+    n.classList.toggle('more-r', n.scrollLeft < max - 4);
+  }
+  function centerNav() {
+    const n = $('nav'), a = n.querySelector('a[aria-current=page]');
+    if (a && n.scrollWidth > n.clientWidth) n.scrollLeft = a.offsetLeft - (n.clientWidth - a.offsetWidth) / 2;
+    navEdges();
+  }
+  function intro(show, remember) {
+    $('intro').hidden = !show;
+    if (remember) { try { localStorage.setItem('axiom-intro', 'seen'); } catch (e) { /* storage unavailable */ } }
   }
   function datasetFor(key) {
     if (key === 'retail') return A.data.retail(7);
@@ -292,6 +308,13 @@
       $('answer').innerHTML = '<div class="answer" role="status"><div class="small muted">Ask AXIOM · offline rule parser</div><div>' + esc(r.answer) + '</div>' + (r.view ? '<a href="#' + esc(r.view) + '">Open ' + esc(LABELS[r.view]) + ' →</a>' : '') + '</div>';
     });
     window.addEventListener('hashchange', () => { render(); $('main').focus({ preventScroll: true }); });
+    $('nav').addEventListener('scroll', navEdges, { passive: true });
+    window.addEventListener('resize', navEdges);
+    const seen = (() => { try { return localStorage.getItem('axiom-intro'); } catch (e) { return null; } })();
+    intro(!seen && (!location.hash || location.hash === '#overview'));
+    $('introClose').addEventListener('click', () => { intro(false, true); $('main').focus({ preventScroll: true }); });
+    $('introOpen').addEventListener('click', () => { intro(true); $('intro').scrollIntoView({ block: 'start' }); $('introClose').focus({ preventScroll: true }); });
+    $('intro').addEventListener('click', (e) => { if (e.target.closest('a')) intro(false, true); });
     render();
     runMesh(datasetFor('retail'));
   }
